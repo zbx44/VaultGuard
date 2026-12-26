@@ -53,7 +53,13 @@ app/src/main/java/com/vaultguard/app/
 # 编译调试包
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
+
+# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 3.0 MB）
+./gradlew assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
 ```
+
+正式版签名读取项目根目录的 `keystore.properties` 与 `keystore/siyu-release.jks`（均已 `.gitignore`，**不会入库**）。请务必备份这两个文件：丢失后将无法发布可覆盖安装的升级包。调试版与正式版签名不同，从调试版切换需先在旧版「设置 → 导出加密备份」，卸载旧版安装正式版后再导入 `.vault` 备份。
 
 也可直接用 Android Studio 打开本目录同步运行。`settings.gradle.kts` 已配置国内 Maven 镜像（阿里云 / 腾讯云）以加速依赖解析。
 
