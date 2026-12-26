@@ -1,0 +1,23 @@
+package com.vaultguard.app
+
+import android.content.Context
+import com.vaultguard.app.core.crypto.BiometricKeyManager
+import com.vaultguard.app.core.crypto.VaultCryptoService
+import com.vaultguard.app.core.storage.EncryptedMediaStore
+import com.vaultguard.app.core.storage.ExportImportService
+import com.vaultguard.app.core.storage.SettingsStore
+import com.vaultguard.app.core.storage.VaultRepository
+import com.vaultguard.app.core.storage.VaultStore
+
+/** 手动依赖注入容器：后续新增功能模块或同步适配器时，只需在此注册 */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    private val biometric = BiometricKeyManager(appContext)
+
+    val crypto = VaultCryptoService(biometric)
+    val store = VaultStore(appContext)
+    val mediaStore = EncryptedMediaStore(appContext)
+    val settings = SettingsStore(appContext)
+    val exportImport = ExportImportService()
+    val repository = VaultRepository(crypto, store, mediaStore, exportImport, settings)
+}

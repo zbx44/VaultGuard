@@ -1,0 +1,255 @@
+package com.vaultguard.app.ui
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.fragment.app.FragmentActivity
+import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.ui.common.ConfirmDialog
+import com.vaultguard.app.ui.home.HomeScreen
+import com.vaultguard.app.ui.media.AlbumPickerScreen
+import com.vaultguard.app.ui.media.MediaGalleryScreen
+import com.vaultguard.app.ui.media.MediaViewerScreen
+import com.vaultguard.app.ui.settings.SettingsScreen
+import com.vaultguard.app.ui.unlock.UnlockScreen
+import com.vaultguard.app.ui.vault.ItemDetailScreen
+import com.vaultguard.app.ui.vault.ItemEditorScreen
+import com.vaultguard.app.ui.vault.VaultListScreen
+
+private sealed interface Route {
+    data object Unlock : Route
+    data object Home : Route
+    data object List : Route
+    data object Media : Route
+    data object PickAlbum : Route
+    data class MediaViewer(val index: Int) : Route
+    data class Detail(val id: String) : Route
+    data class Editor(val id: String?) : Route
+    data object Settings : Route
+}
+
+private fun Route.parent(): Route? = when (this) {
+    Route.Unlock, Route.Home -> null
+    Route.List, Route.Media, Route.Settings -> Route.Home
+    Route.PickAlbum -> Route.Media
+    is Route.MediaViewer -> Route.Media
+    is Route.Detail, is Route.Editor -> Route.List
+}
+
+private fun Route.title(): String = when (this) {
+    Route.Unlock -> "私语"
+    Route.Home -> "私语"
+    Route.List -> "个人信息"
+    Route.Media -> "加密相册"
+    Route.PickAlbum -> "选择相册图片"
+    is Route.MediaViewer -> "查看图片"
+    is Route.Detail -> "条目详情"
+    is Route.Editor -> "编辑条目"
+    Route.Settings -> "设置"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
+    val state by viewModel.uiState.collectAsState()
+    var route by remember { mutableStateOf<Route>(if (state.unlocked) Route.Home else Route.Unlock) }
+    var verticalPager by remember { mutableStateOf(false) }
+    var pendingMediaDelete by remember { mutableStateOf<MediaEntry?>(null) }
+
+    LaunchedEffect(state.unlocked) {
+        if (!state.unlocked) {
+            viewModel.clearImageCache()
+            route = Route.Unlock
+        } else if (route == Route.Unlock) {
+            route = Route.Home
+        }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(state.toast) {
+        state.toast?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.dismissToast()
+        }
+    }
+
+    val deleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            viewModel.onAlbumDeleteResult(result.resultCode == Activity.RESULT_OK)
+        }
+
+    Scaffold(
+        topBar = {
+            if (route != Route.Unlock) {
+                TopAppBar(
+                    title = { Text(route.title()) },
+                    navigationIcon = {
+                        val parent = route.parent()
+                        if (parent != null) {
+                            IconButton(onClick = { route = parent }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                            }
+                        }
+                    },
+                    actions = {
+                        if (route == Route.Home || route == Route.List) {
+                            IconButton(onClick = { route = Route.Settings }) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "设置")
+                            }
+                            IconButton(onClick = { viewModel.lock() }) {
+                                Icon(Icons.Rounded.Lock, contentDescription = "立即锁定")
+                            }
+                        }
+                    }
+                )
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            if (route == Route.List) {
+                FloatingActionButton(onClick = { route = Route.Editor(null) }) {
+                    Icon(Icons.Rounded.Add, contentDescription = "新增条目")
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            val currentRoute = route
+            val current = when {
+                currentRoute is Route.Detail && state.items.none { it.id == currentRoute.id } -> Route.List
+                currentRoute is Route.MediaViewer && state.mediaEntries.isEmpty() -> Route.Media
+                else -> currentRoute
+            }
+            when (current) {
+                Route.Unlock -> UnlockScreen(
+                    isSetup = !state.initialized,
+                    busy = state.busy,
+                    biometricEnabled = state.biometricEnabled,
+                    biometricSupported = state.biometricSupported,
+                    lockedOutUntil = state.lockedOutUntil,
+                    onCreate = { pwd -> viewModel.createVault(pwd) { ok -> if (ok) route = Route.Home } },
+                    onUnlock = { pwd -> viewModel.unlockWithPassword(pwd) { ok -> if (ok) route = Route.Home } },
+                    onBiometric = { viewModel.unlockWithBiometric(activity) }
+                )
+
+                Route.Home -> HomeScreen(
+                    itemsCount = state.items.size,
+                    mediaCount = state.mediaEntries.size,
+                    onOpenItems = { route = Route.List },
+                    onOpenMedia = { route = Route.Media }
+                )
+
+                Route.List -> VaultListScreen(
+                    items = state.items,
+                    onOpenItem = { id -> route = Route.Detail(id) },
+                    onAddItem = { route = Route.Editor(null) }
+                )
+
+                Route.Media -> MediaGalleryScreen(
+                    entries = state.mediaEntries,
+                    busy = state.busy,
+                    loadThumbnail = { id -> viewModel.loadImage(id, thumbnail = true) },
+                    onPickClick = { route = Route.PickAlbum },
+                    onOpen = { index -> route = Route.MediaViewer(index) },
+                    onDelete = { entry -> viewModel.deleteMediaImage(entry.id) {} }
+                )
+
+                Route.PickAlbum -> AlbumPickerScreen(
+                    onConfirm = { uris ->
+                        route = Route.Media
+                        viewModel.pickAndEncryptImages(activity, uris) { pending ->
+                            deleteLauncher.launch(IntentSenderRequest.Builder(pending).build())
+                        }
+                    },
+                    onMessage = { viewModel.showToast(it) }
+                )
+
+                is Route.MediaViewer -> MediaViewerScreen(
+                    entries = state.mediaEntries,
+                    initialIndex = current.index,
+                    loadImage = { id -> viewModel.loadImage(id, thumbnail = false) },
+                    onDelete = { pendingMediaDelete = it },
+                    onToggleDirection = { verticalPager = it },
+                    vertical = verticalPager
+                )
+
+                is Route.Detail -> {
+                    val item: VaultItem = state.items.first { it.id == current.id }
+                    ItemDetailScreen(
+                        item = item,
+                        onCopy = { text, label -> viewModel.copyToClipboard(activity, text, label) },
+                        onEdit = { route = Route.Editor(item.id) },
+                        onDelete = {
+                            viewModel.deleteItem(item.id) { route = Route.List }
+                        }
+                    )
+                }
+
+                is Route.Editor -> {
+                    val initial = state.items.firstOrNull { it.id == current.id }
+                    ItemEditorScreen(
+                        initial = initial,
+                        onSave = { item -> viewModel.saveItem(item) { route = Route.List } },
+                        onCancel = { route = Route.List }
+                    )
+                }
+
+                Route.Settings -> SettingsScreen(
+                    state = state,
+                    onEnableBiometric = { viewModel.enableBiometric(activity) },
+                    onDisableBiometric = { viewModel.disableBiometric() },
+                    onAutoLockChange = { viewModel.setAutoLock(it) },
+                    onClipboardChange = { viewModel.setClipboardClear(it) },
+                    onChangeMasterPassword = { old, new, done ->
+                        viewModel.changeMasterPassword(old, new, done)
+                    },
+                    onShareExport = { viewModel.shareExport(activity) },
+                    onExportToUri = { uri -> viewModel.exportToUri(activity, uri) },
+                    onImport = { uri, pwd, done -> viewModel.importFromUri(activity, uri, pwd, done) }
+                )
+            }
+        }
+    }
+
+    pendingMediaDelete?.let { entry ->
+        ConfirmDialog(
+            title = "删除这张加密图片？",
+            message = "密文将从保险箱永久移除，无法恢复。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                pendingMediaDelete = null
+                route = Route.Media
+                viewModel.deleteMediaImage(entry.id) {}
+            },
+            onDismiss = { pendingMediaDelete = null }
+        )
+    }
+}

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 锁梁 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:pathData="M40,48 L40,40 A14,14 0 0,1 68,40 L68,48" />
+    <!-- 锁体 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35,48 L73,48 A5,5 0 0,1 78,53 L78,77 A5,5 0 0,1 73,82 L35,82 A5,5 0 0,1 30,77 L30,53 A5,5 0 0,1 35,48 Z" />
+    <!-- 钥匙孔 -->
+    <path
+        android:fillColor="#1B3A5C"
+        android:pathData="M54,59 A5,5 0 1,0 54,69 A5,5 0 1,0 54,59 Z M52,67 L56,67 L57,76 L51,76 Z" />
+</vector>

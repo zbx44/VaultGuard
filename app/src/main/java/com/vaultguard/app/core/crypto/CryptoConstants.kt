@@ -1,0 +1,25 @@
+package com.vaultguard.app.core.crypto
+
+object CryptoConstants {
+    /** PBKDF2-HMAC-SHA256 迭代次数；600k 次在Mate50上约 0.3~0.8 秒，兼顾安全与体验 */
+    const val KDF_ITERATIONS = 600_000
+    const val SALT_BYTES = 16
+    const val MASTER_KEY_BYTES = 32
+    const val IV_BYTES = 12
+    const val GCM_TAG_BITS = 128
+
+    const val VAULT_FORMAT = "vaultguard.encrypted.v1"
+    const val VAULT_VERSION = 1
+
+    /** 每个密文都绑定用途 AAD，防止密文被挪用到其他位置或跨条目重放 */
+    const val AAD_MASTER_KEY = "vaultguard:master-key:v1"
+    const val AAD_BIOMETRIC_KEY = "vaultguard:biometric-master-key:v1"
+    const val AAD_EXPORT = "vaultguard:export:v1"
+    const val AAD_MEDIA_INDEX = "vaultguard:media-index:v1"
+    fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
+    fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
+
+    /** 连续失败后的退避阶梯（毫秒）：30s → 2min → 10min → 30min */
+    val LOCKOUT_STEPS_MS = longArrayOf(0L, 30_000L, 120_000L, 600_000L, 1_800_000L)
+    const val MAX_FAILED_ATTEMPTS = 20
+}
