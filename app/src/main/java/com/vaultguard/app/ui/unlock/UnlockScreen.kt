@@ -1,14 +1,23 @@
 package com.vaultguard.app.ui.unlock
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -18,12 +27,13 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,17 +44,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vaultguard.app.core.util.PasswordTools
-import com.vaultguard.app.ui.common.PasswordStrengthBar
-import com.vaultguard.app.ui.common.VaultTextField
+import com.vaultguard.app.ui.common.StrengthTrack
+import com.vaultguard.app.ui.theme.BrandColors
 import kotlinx.coroutines.delay
 
+private val DarkError = Color(0xFFFFB4AB)
+private val OnDarkMuted = Color.White.copy(alpha = 0.68f)
+
+/**
+ * 解锁 / 初始化页：深墨蓝渐变 + 暖金点缀，像一只安静的保险箱门牌。
+ * 仅在解锁界面使用深色底，其余页面跟随浅色纸张主题，形成「门里门外」的层次。
+ */
 @Composable
 fun UnlockScreen(
     isSetup: Boolean,
@@ -75,44 +97,86 @@ fun UnlockScreen(
     val canSubmit = !busy && !isLockedOut && password.isNotEmpty() &&
         (!isSetup || (assessment.level != PasswordTools.Strength.WEAK && password == confirm))
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .background(
+                Brush.verticalGradient(
+                    listOf(BrandColors.InkDeep, BrandColors.InkMid, BrandColors.InkDeep)
+                )
+            )
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Lock,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(64.dp)
+        // 顶部暖金光晕，避免纯色渐变的生硬感
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = (-150).dp)
+                .size(340.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(BrandColors.Gold.copy(alpha = 0.16f), Color.Transparent)
+                    )
+                )
         )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = if (isSetup) "创建主密码" else "私语",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = if (isSetup)
-                "主密码是唯一钥匙，不会保存在手机上，也无法找回。请务必记牢。"
-            else "输入主密码以解密本地保险箱",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(24.dp))
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Column(Modifier.padding(20.dp)) {
-                VaultTextField(
+            Box(
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, BrandColors.Gold.copy(alpha = 0.34f), RoundedCornerShape(26.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = BrandColors.Gold,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            Text(
+                text = "私语",
+                style = MaterialTheme.typography.headlineMedium.copy(letterSpacing = 8.sp),
+                color = Color.White
+            )
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .width(36.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(BrandColors.Gold)
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (isSetup) "设置你的主密码，开启只属于你的保险箱"
+                else "输入主密码，打开本机加密保险箱",
+                style = MaterialTheme.typography.bodyMedium,
+                color = OnDarkMuted,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(28.dp))
+
+            // 玻璃质感表单卡片
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.055f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
+                    .padding(20.dp)
+            ) {
+                DarkField(
                     value = password,
                     onValueChange = { password = it },
                     label = if (isSetup) "设置主密码（至少 12 位）" else "主密码",
@@ -131,10 +195,10 @@ fun UnlockScreen(
                     }
                 )
                 if (isSetup && password.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    PasswordStrengthBar(assessment)
-                    Spacer(Modifier.height(12.dp))
-                    VaultTextField(
+                    Spacer(Modifier.height(14.dp))
+                    DarkStrength(assessment)
+                    Spacer(Modifier.height(14.dp))
+                    DarkField(
                         value = confirm,
                         onValueChange = { confirm = it },
                         label = "再次输入主密码",
@@ -163,36 +227,153 @@ fun UnlockScreen(
                         if (isSetup) onCreate(chars) else onUnlock(chars)
                     },
                     enabled = canSubmit,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandColors.Gold,
+                        contentColor = BrandColors.InkOnGold,
+                        disabledContainerColor = Color.White.copy(alpha = 0.10f),
+                        disabledContentColor = Color.White.copy(alpha = 0.38f)
+                    )
                 ) {
                     Text(
-                        when {
+                        text = when {
                             busy -> "正在派生密钥…"
                             isLockedOut -> "已锁定，请 $remainingSeconds 秒后重试"
                             isSetup -> "创建加密保险箱"
                             else -> "解锁"
-                        }
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
                     )
                 }
                 if (!isSetup && biometricEnabled && biometricSupported && !isLockedOut) {
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = onBiometric,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
                     ) {
-                        Icon(Icons.Rounded.Fingerprint, contentDescription = null)
-                        Text("  指纹快捷解锁", modifier = Modifier.padding(start = 8.dp))
+                        Icon(
+                            Icons.Rounded.Fingerprint,
+                            contentDescription = null,
+                            tint = BrandColors.Gold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("指纹快捷解锁", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
+
+            Spacer(Modifier.height(22.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.42f),
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "AES-256-GCM 本地加密 · 不申请网络权限 · 主密码不存储",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.48f),
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (isSetup) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "主密码是唯一钥匙，忘记将无法找回，请离线记牢。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.56f),
+                    textAlign = TextAlign.Center
+                )
+            }
         }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "所有条目均使用 AES-256-GCM 加密，密钥由主密码派生。\n" +
-                "即使手机遗失或被人拆机读取存储，没有主密码也无法解密。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+    }
+}
+
+@Composable
+private fun DarkField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailingIcon: @Composable (() -> Unit)? = null
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        isError = isError,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        trailingIcon = trailingIcon,
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            errorTextColor = DarkError,
+            focusedContainerColor = Color.White.copy(alpha = 0.05f),
+            unfocusedContainerColor = Color.White.copy(alpha = 0.035f),
+            errorContainerColor = Color.White.copy(alpha = 0.035f),
+            cursorColor = BrandColors.Gold,
+            focusedBorderColor = BrandColors.Gold,
+            unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
+            errorBorderColor = DarkError.copy(alpha = 0.8f),
+            focusedLabelColor = BrandColors.Gold,
+            unfocusedLabelColor = Color.White.copy(alpha = 0.62f),
+            errorLabelColor = DarkError,
+            focusedTrailingIconColor = Color.White.copy(alpha = 0.85f),
+            unfocusedTrailingIconColor = Color.White.copy(alpha = 0.65f),
+            errorTrailingIconColor = DarkError
         )
+    )
+}
+
+@Composable
+private fun DarkStrength(assessment: PasswordTools.StrengthAssessment) {
+    val progress = when (assessment.level) {
+        PasswordTools.Strength.WEAK -> 0.34f
+        PasswordTools.Strength.MEDIUM -> 0.66f
+        PasswordTools.Strength.STRONG -> 1f
+    }
+    val color = when (assessment.level) {
+        PasswordTools.Strength.WEAK -> Color(0xFFFF8A80)
+        PasswordTools.Strength.MEDIUM -> Color(0xFFE8B15C)
+        PasswordTools.Strength.STRONG -> Color(0xFF7FD1AE)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = "强度：${assessment.level.label}",
+            style = MaterialTheme.typography.labelMedium,
+            color = color
+        )
+        Spacer(Modifier.height(6.dp))
+        StrengthTrack(progress = progress, color = color)
+        if (assessment.hint.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = assessment.hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = OnDarkMuted
+            )
+        }
     }
 }

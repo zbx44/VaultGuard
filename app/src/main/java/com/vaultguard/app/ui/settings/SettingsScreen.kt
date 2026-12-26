@@ -3,28 +3,33 @@ package com.vaultguard.app.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,16 +37,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.storage.SettingsStore
 import com.vaultguard.app.core.util.PasswordTools
-import com.vaultguard.app.ui.common.ConfirmDialog
-import com.vaultguard.app.ui.common.PasswordStrengthBar
-import com.vaultguard.app.ui.common.VaultTextField
+import com.vaultguard.app.ui.BiometricTier
 import com.vaultguard.app.ui.VaultUiState
+import com.vaultguard.app.ui.common.AppButton
+import com.vaultguard.app.ui.common.AppOutlinedButton
+import com.vaultguard.app.ui.common.AppSwitch
+import com.vaultguard.app.ui.common.ConfirmDialog
+import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.PasswordStrengthBar
+import com.vaultguard.app.ui.common.SectionCard
+import com.vaultguard.app.ui.common.VaultTextField
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,15 +97,39 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SectionCard("安全状态") {
-            Text("加密算法：PBKDF2-HMAC-SHA256（60 万次）+ AES-256-GCM", style = MaterialTheme.typography.bodyMedium)
-            Text("已加密条目：${state.items.size} 条；加密图片：${state.mediaEntries.size} 张", style = MaterialTheme.typography.bodyMedium)
-            Text("磁盘仅存密文，图片与索引均使用同一 VMK 加密", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = if (state.biometricHardwareBacked) "生物识别密钥：Android Keystore 硬件保护" else "生物识别密钥：Android Keystore 保护",
-                style = MaterialTheme.typography.bodyMedium
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(
+                    icon = Icons.Rounded.Shield,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    shape = RoundedCornerShape(12.dp),
+                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "保险箱数据已加密",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "PBKDF2-HMAC-SHA256（60 万次）+ AES-256-GCM",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            StatusRow("已加密条目", "${state.items.size} 条")
+            StatusRow("加密图片", "${state.mediaEntries.size} 张")
+            StatusRow(
+                label = "生物识别密钥",
+                value = if (state.biometricHardwareBacked) "Keystore 硬件保护" else "Keystore 保护"
             )
             Text(
-                text = "主密码不存储、不上传、无法找回；请勿遗忘。",
+                text = "磁盘仅存密文；主密码不存储、不上传、无法找回，请勿遗忘。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error
             )
@@ -101,13 +137,18 @@ fun SettingsScreen(
 
         SectionCard("指纹快捷解锁") {
             Text(
-                "手机中已录入的任意一枚指纹均可解锁；根信任仍是主密码。新增或删除指纹、换机、重装系统后需重新用主密码开启。",
+                text = "手机中已录入的任意一枚指纹均可解锁；根信任仍是主密码。新增或删除指纹、换机、重装系统后需重新用主密码开启。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("启用指纹快捷解锁", modifier = Modifier.weight(1f))
-                Switch(
+                Text(
+                    text = "启用指纹快捷解锁",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                AppSwitch(
                     checked = state.biometricEnabled,
                     enabled = state.biometricSupported,
                     onCheckedChange = { checked ->
@@ -117,33 +158,49 @@ fun SettingsScreen(
             }
             Text(
                 text = when (state.biometricTier) {
-                    com.vaultguard.app.ui.BiometricTier.STRONG -> "指纹能力：强生物识别（优先使用硬件绑定认证）"
-                    com.vaultguard.app.ui.BiometricTier.WEAK -> "指纹能力：普通指纹（使用兼容认证，支持多指纹）"
-                    com.vaultguard.app.ui.BiometricTier.NONE -> "当前设备无可用指纹，请使用主密码"
+                    BiometricTier.STRONG -> "指纹能力：强生物识别（优先使用硬件绑定认证）"
+                    BiometricTier.WEAK -> "指纹能力：普通指纹（使用兼容认证，支持多指纹）"
+                    BiometricTier.NONE -> "当前设备无可用指纹，请使用主密码"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (state.biometricEnabled && state.biometricCompatMode) {
-                Text(
-                    text = "当前为兼容模式：该机型在系统认证后仍拒绝硬件绑定密钥的使用，" +
-                        "因此每次打开仍需指纹验证，VMK 副本由设备安全区（Keystore）不可导出的密钥加密保存。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "当前为兼容模式：该机型在系统认证后仍拒绝硬件绑定密钥的使用，" +
+                            "因此每次打开仍需指纹验证，VMK 副本由设备安全区（Keystore）不可导出的密钥加密保存。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
             }
         }
 
         SectionCard("自动锁定与剪贴板") {
-            Text("切到后台或锁屏后自动锁定", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = "切到后台或锁屏后自动锁定",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             ChipRow(
                 options = SettingsStore.AUTO_LOCK_OPTIONS,
                 selected = state.autoLockSeconds,
                 label = { if (it == 0) "立即" else "$it 秒" },
                 onSelect = onAutoLockChange
             )
-            Spacer(Modifier.height(8.dp))
-            Text("复制密码后自动清空剪贴板", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "复制密码后自动清空剪贴板",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             ChipRow(
                 options = SettingsStore.CLIPBOARD_OPTIONS,
                 selected = state.clipboardClearSeconds,
@@ -154,7 +211,7 @@ fun SettingsScreen(
 
         SectionCard("修改主密码") {
             Text(
-                "修改主密码只重新封装密钥，所有条目密文无需重新加密，指纹快捷解锁仍然有效。",
+                text = "修改主密码只重新封装密钥，所有条目密文无需重新加密，指纹快捷解锁仍然有效。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -181,7 +238,8 @@ fun SettingsScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
             )
-            Button(
+            AppButton(
+                text = "确认修改主密码",
                 onClick = {
                     val oldChars = oldPwd.toCharArray()
                     val newChars = newPwd.toCharArray()
@@ -192,31 +250,37 @@ fun SettingsScreen(
                 },
                 enabled = canChangePwd && !state.busy,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("确认修改主密码") }
+            )
         }
 
         SectionCard("加密备份与迁移") {
             Text(
-                "导出的 .vault 文件同样是全密文，换机后输入原主密码即可导入；请妥善保管备份文件。",
+                text = "导出的 .vault 文件同样是全密文，换机后输入原主密码即可导入；请妥善保管备份文件。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onShareExport, modifier = Modifier.weight(1f)) { Text("分享导出") }
-                OutlinedButton(
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppOutlinedButton(
+                    text = "分享导出",
+                    onClick = onShareExport,
+                    modifier = Modifier.weight(1f)
+                )
+                AppOutlinedButton(
+                    text = "保存到文件",
                     onClick = {
                         val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                         exportLauncher.launch("siyu-$stamp.vault")
                     },
                     modifier = Modifier.weight(1f)
-                ) { Text("保存到文件") }
+                )
             }
-            OutlinedButton(
+            AppOutlinedButton(
+                text = "导入加密备份（将覆盖当前保险箱）",
                 onClick = { importLauncher.launch(arrayOf("*/*")) },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("导入加密备份（将覆盖当前保险箱）") }
+            )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
     }
 
     if (showDisableBioConfirm) {
@@ -231,13 +295,19 @@ fun SettingsScreen(
     }
 
     pendingImportUri?.let { uri ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { pendingImportUri = null },
-            title = { Text("导入加密备份") },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("导入加密备份", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
-                    Text("请输入该备份文件对应的主密码。导入会覆盖当前保险箱内容。")
-                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "请输入该备份文件对应的主密码。导入会覆盖当前保险箱内容。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
                     VaultTextField(
                         value = importPwd,
                         onValueChange = { importPwd = it },
@@ -248,7 +318,8 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                Button(
+                AppButton(
+                    text = "验证并导入",
                     enabled = importPwd.isNotEmpty(),
                     onClick = {
                         val chars = importPwd.toCharArray()
@@ -256,27 +327,29 @@ fun SettingsScreen(
                         pendingImportUri = null
                         onImport(uri, chars) {}
                     }
-                ) { Text("验证并导入") }
+                )
             },
             dismissButton = {
-                OutlinedButton(onClick = { pendingImportUri = null }) { Text("取消") }
+                TextButton(onClick = { pendingImportUri = null }) { Text("取消") }
             }
         )
     }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            HorizontalDivider()
-            content()
-        }
+private fun StatusRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -288,14 +361,23 @@ private fun ChipRow(
     onSelect: (Int) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         options.forEach { value ->
             FilterChip(
                 selected = selected == value,
                 onClick = { onSelect(value) },
-                label = { Text(label(value)) }
+                label = { Text(label(value)) },
+                shape = RoundedCornerShape(10.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                )
             )
         }
     }

@@ -1,5 +1,6 @@
 package com.vaultguard.app.ui.media
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,10 +64,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
+import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.PillBadge
 
 @Composable
 fun MediaGalleryScreen(
@@ -80,30 +86,46 @@ fun MediaGalleryScreen(
 
     Column(Modifier.fillMaxSize()) {
         Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("加密相册", style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary)
-                Text(
-                    "点击下方按钮进入相册，可一次勾选多张、数量不限。图片先用 AES-256-GCM 加密并存入私语私有目录，" +
-                        "随后会请求系统删除相册原图（Android 11 及以上需在系统弹窗中确认）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(
+                        icon = Icons.Rounded.PhotoLibrary,
+                        size = 44.dp,
+                        iconSize = 22.dp,
+                        container = MaterialTheme.colorScheme.secondaryContainer,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "加密相册",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "AES-256-GCM 逐张加密 · 不限张数",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    PillBadge(text = "${entries.size} 张")
+                }
+                AppButton(
+                    text = "选择相册图片加密",
+                    icon = Icons.Rounded.PhotoLibrary,
                     onClick = onPickClick,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null)
-                    Text("  选择相册图片加密", modifier = Modifier.padding(start = 6.dp))
-                }
-                Text(
-                    "已加密：${entries.size} 张 · 点击缩略图可全屏查看，支持双指缩放",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -114,17 +136,23 @@ fun MediaGalleryScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    Icons.Rounded.PhotoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(48.dp)
+                IconTile(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    size = 72.dp,
+                    iconSize = 32.dp,
+                    shape = RoundedCornerShape(24.dp),
+                    container = MaterialTheme.colorScheme.surfaceVariant,
+                    tint = MaterialTheme.colorScheme.primary
                 )
-                Spacer(Modifier.height(12.dp))
-                Text("还没有加密图片", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "还没有加密图片",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "点击上方按钮从相册多选图片，加密后即可在此查看",
+                    text = "点击上方按钮从相册多选图片，加密后即可在此查看",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -132,7 +160,7 @@ fun MediaGalleryScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -173,7 +201,7 @@ private fun MediaThumbCell(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
     ) {
@@ -251,40 +279,64 @@ fun MediaViewerScreen(
 
         val current = entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
         Surface(
-            color = Color.Black.copy(alpha = 0.72f),
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            color = Color(0xFF0C1218).copy(alpha = 0.90f),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = current.name,
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         text = "${pagerState.currentPage + 1} / ${entries.size}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.8f)
+                        color = Color.White.copy(alpha = 0.72f)
                     )
                 }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = { onToggleDirection(!vertical) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Text(if (vertical) "改为左右滑动" else "改为上下滑动", color = Color.White)
+                        Text(
+                            text = if (vertical) "改为左右滑动" else "改为上下滑动",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     OutlinedButton(
                         onClick = { onDelete(current) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFF9A93).copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A93)),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White)
-                        Text("  删除", color = Color.White)
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.storage.AlbumImage
 import com.vaultguard.app.core.storage.MediaAlbumService
+import com.vaultguard.app.ui.common.AppButton
 
 /**
  * App 内置相册多选页。
@@ -107,12 +110,28 @@ fun AlbumPickerScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = "从手机相册读取的照片仅在本机处理：选中的图片会先加密存入私语，再请求系统删除相册原图。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "照片仅在本机处理：勾选后先加密存入私语，再请求系统删除相册原图。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -175,9 +194,9 @@ fun AlbumPickerScreen(
                     val selectedSet = selected.toSet()
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(images, key = { it.id }) { image ->
@@ -199,10 +218,13 @@ fun AlbumPickerScreen(
         if (granted && images.isNotEmpty()) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp,
+                shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
                             if (selected.size == images.size) {
@@ -217,20 +239,19 @@ fun AlbumPickerScreen(
                         Spacer(Modifier.weight(1f))
                         Text(
                             text = "已选 ${selected.size} / ${images.size} 张",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(
+                    AppButton(
+                        text = "加密所选图片（${selected.size} 张）",
                         onClick = {
                             val chosen = images.filter { it.id in selected }.map { it.uri }
                             if (chosen.isNotEmpty()) onConfirm(chosen)
                         },
                         enabled = selected.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("加密所选图片（${selected.size} 张）")
-                    }
+                    )
                 }
             }
         }
@@ -261,7 +282,7 @@ private fun AlbumThumbCell(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
     ) {
@@ -287,7 +308,7 @@ private fun AlbumThumbCell(
                 .clip(CircleShape)
                 .background(
                     if (selectedIndex >= 0) MaterialTheme.colorScheme.primary
-                    else Color.Black.copy(alpha = 0.35f)
+                    else Color.Black.copy(alpha = 0.30f)
                 )
                 .border(1.5.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center
@@ -306,7 +327,7 @@ private fun AlbumThumbCell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                    .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
             )
         }
     }

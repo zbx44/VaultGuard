@@ -7,6 +7,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -14,21 +15,28 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
@@ -38,6 +46,7 @@ import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
 import com.vaultguard.app.ui.settings.SettingsScreen
+import com.vaultguard.app.ui.theme.BrandColors
 import com.vaultguard.app.ui.unlock.UnlockScreen
 import com.vaultguard.app.ui.vault.ItemDetailScreen
 import com.vaultguard.app.ui.vault.ItemEditorScreen
@@ -105,11 +114,41 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
             viewModel.onAlbumDeleteResult(result.resultCode == Activity.RESULT_OK)
         }
 
+    val view = LocalView.current
+    // 解锁页是深墨蓝底，其余页面是浅色纸张底：同步切换状态栏 / 导航栏图标深浅
+    SideEffect {
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        val lightBackground = route != Route.Unlock
+        controller.isAppearanceLightStatusBars = lightBackground
+        controller.isAppearanceLightNavigationBars = lightBackground
+    }
+
     Scaffold(
+        containerColor = if (route == Route.Unlock) {
+            BrandColors.InkDeep
+        } else {
+            MaterialTheme.colorScheme.background
+        },
         topBar = {
             if (route != Route.Unlock) {
                 TopAppBar(
-                    title = { Text(route.title()) },
+                    title = {
+                        // 主页自带品牌标题，顶栏只保留右侧操作按钮
+                        if (route != Route.Home) {
+                            Text(
+                                text = route.title(),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        scrolledContainerColor = MaterialTheme.colorScheme.background,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
                     navigationIcon = {
                         val parent = route.parent()
                         if (parent != null) {
@@ -134,7 +173,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (route == Route.List) {
-                FloatingActionButton(onClick = { route = Route.Editor(null) }) {
+                FloatingActionButton(
+                    onClick = { route = Route.Editor(null) },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增条目")
                 }
             }
