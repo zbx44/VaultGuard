@@ -25,26 +25,37 @@
 ## 功能
 
 - 解锁：创建主密码（至少 6 位，强度评估仅作提示）、主密码解锁、失败退避锁定
-- 条目类型：账号密码、银行卡、身份信息、动态口令（RFC 6238，实时验证码与倒计时）、自定义字段
+- 条目类型：账号密码、银行卡、身份信息、自定义字段；动态口令（RFC 6238）与安全笔记仅保留旧数据兼容，新建入口已隐藏
 - 图片备注：每个条目可绑定多张加密图片（相册多选/拍照），详情页可缩放查看、下载回相册；删除条目会一并删除备注图；随备份导出导入
 - 工具：安全密码生成器（`SecureRandom`，无取模偏差；默认 10 位，6~20 位可调）
 - 加密相册：多选导入、缩略图网格、全屏缩放滑动、下载回相册
 - 加密视频：夸克下载筛选 / 全部视频多选导入、分块加密、应用内安全播放与全屏、删除
-- 设置：修改主密码（至少 6 位，仅重封装 VMK，不重加密条目）、自动锁定与剪贴板清空策略、加密导出/导入
+- 本地 AI（v1.6.0，纯离线）：用手机本地小模型 **Qwen3.5-0.8B**（Q4_K_M + mmproj-F16，约 732 MB，用户自行导入，不随 APK）做图片识别——条目备注图可「AI 识别」得到描述/标签/类别并可一键写入条目备注；加密相册可批量「AI 分析图片」；模型在独立 `:llm` 进程运行，锁库/释放/进程回收即释放内存
+- 重复图片检查（v1.6.0）：加密相册内按 SHA-256 完全相同 + dHash 感知哈希近似（汉明距离 ≤8）分组，支持逐张勾选「保留/待删除」与批量删除（每组至少保留 1 张）
+- 设置：修改主密码（至少 6 位，仅重封装 VMK，不重加密条目）、自动锁定与剪贴板清空策略、本地 AI 模型导入/释放/删除、加密导出/导入
 
 ## 项目结构
 
 ```
-app/src/main/java/com/vaultguard/app/
-├── AppContainer.kt              # 手动依赖注入容器，扩展新模块在此注册
-├── core/
-│   ├── crypto/                  # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密、VideoCrypto（SYV1 分块）
-│   ├── media/                   # VideoDataSource：给 ExoPlayer 用的按需解密数据源
-│   ├── model/                   # VaultItem、EncryptedMedia（MediaEntry 含图片/视频）等数据模型
-│   ├── storage/                 # 原子密文存储、设置、加密媒体存储、相册/视频适配、导入导出（JSON/ZIP）、同步适配器扩展点
-│   └── util/                    # 密码生成器、TOTP 生成器
-└── ui/                          # Compose 界面：解锁、主页、条目、加密相册、加密视频（列表/选择/播放）、设置
+VaultGuard/
+├── app/                         # 应用模块（UI + 业务 + 加密）
+│   └── src/main/java/com/vaultguard/app/
+│       ├── AppContainer.kt      # 手动依赖注入容器，扩展新模块在此注册
+│       ├── core/
+│       │   ├── ai/              # LocalLlm（模型导入/状态/识别）、AiResultParser、提示词模板
+│       │   ├── crypto/          # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密、VideoCrypto（SYV1 分块）
+│       │   ├── media/           # VideoDataSource、NoteImageProcessor、LlmImagePreparer、ImageFingerprint、DuplicateFinder
+│       │   ├── model/           # VaultItem、EncryptedMedia（MediaEntry 含图片/视频/备注图/AI 结果）等数据模型
+│       │   ├── storage/         # 原子密文存储、设置、加密媒体存储、相册/视频适配、导入导出（JSON/ZIP）、同步适配器扩展点
+│       │   └── util/            # 密码生成器、TOTP 生成器
+│       └── ui/                  # Compose 界面：解锁、主页、条目、加密相册（含查重页）、加密视频、设置
+├── llmcore/                     # 可复用本地 LLM 库模块（AAR）：:llm 独立进程服务 + LlmClient + libvaultllm.so（arm64-v8a）
+└── llm/
+    ├── native/                  # JNI 桥接（llama.cpp + mtmd）与独立 CMake 工程
+    └── build-android.sh         # 交叉编译脚本：产物 → llmcore/src/main/jniLibs/arm64-v8a/libvaultllm.so
 ```
+
+本地 AI 复用：其他应用可依赖 `llmcore`（源码模块或 AAR），复用同一份推理代码与原生库；模型文件路径由调用方传入（详见 `ARCHITECTURE.md` §8.9 与 §12）。
 
 扩展点：`ItemType` + `customFields` 新增数据类型无需改动密文格式；`VaultSyncAdapter` 预留端到端加密同步接口（只传密文）。
 
@@ -53,17 +64,19 @@ app/src/main/java/com/vaultguard/app/
 需要 JDK 17 与 Android SDK（platform 35、build-tools 35.0.0）。
 
 ```bash
-# 单元测试（加密核心、TOTP 向量、媒体 AAD 防调包、视频分块防篡改/重排/截断等）
+# 单元测试（30 个：加密核心、TOTP 向量、媒体 AAD 防调包、视频分块防篡改/重排/截断、查重算法、AI 输出解析）
 ./gradlew testDebugUnitTest
 
 # 编译调试包
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 
-# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 3.6 MB）
+# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，含 arm64-v8a 本地推理库，约 12.4 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
+
+本地推理原生库已预编译在 `llmcore/src/main/jniLibs/arm64-v8a/libvaultllm.so`，常规构建无需 NDK。需要修改 JNI 桥接（`llm/native/`）或升级 llama.cpp 时，准备 NDK r27c、CMake 3.31+、Ninja 与 llama.cpp 源码（`tools/mtmd` 存在）后运行 `bash llm/build-android.sh` 重新生成。模型文件（Qwen3.5-0.8B Q4_K_M + mmproj-F16）约 732 MB，不随仓库与 APK 分发，安装后在「设置 → 本地 AI 模型（离线）」从手机文件导入。
 
 正式版签名读取项目根目录的 `keystore.properties` 与 `keystore/siyu-release.jks`（均已 `.gitignore`，**不会入库**）。请务必备份这两个文件：丢失后将无法发布可覆盖安装的升级包。调试版与正式版签名不同，从调试版切换需先在旧版「设置 → 导出加密备份」，卸载旧版安装正式版后再导入 `.vault` 备份。
 

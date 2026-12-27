@@ -30,8 +30,10 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.ui.common.AppButton
+import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
 import com.vaultguard.app.ui.common.PillBadge
@@ -81,7 +84,9 @@ fun MediaGalleryScreen(
     loadThumbnail: suspend (String) -> ImageBitmap?,
     onPickClick: () -> Unit,
     onOpen: (Int) -> Unit,
-    onDelete: (MediaEntry) -> Unit
+    onDelete: (MediaEntry) -> Unit,
+    onScanDuplicates: () -> Unit,
+    onAnalyzeAll: () -> Unit
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -128,6 +133,20 @@ fun MediaGalleryScreen(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppOutlinedButton(
+                        text = "重复图片检查",
+                        onClick = onScanDuplicates,
+                        enabled = !busy && entries.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    AppOutlinedButton(
+                        text = "AI 分析图片",
+                        onClick = onAnalyzeAll,
+                        enabled = !busy && entries.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -305,6 +324,20 @@ fun MediaViewerScreen(
                         color = Color.White.copy(alpha = 0.72f)
                     )
                 }
+                if (current.aiCaption.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = buildString {
+                            append("AI：").append(current.aiCaption)
+                            if (current.aiCategory.isNotBlank()) append(" · ").append(current.aiCategory)
+                            if (current.aiTags.isNotEmpty()) append(" · ").append(current.aiTags.joinToString(" / "))
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.8f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
@@ -397,7 +430,8 @@ fun NoteViewerScreen(
     busy: Boolean,
     loadImage: suspend (String) -> ImageBitmap?,
     onDownload: (MediaEntry) -> Unit,
-    onDelete: (MediaEntry) -> Unit
+    onDelete: (MediaEntry) -> Unit,
+    onAiDescribe: (MediaEntry) -> Unit
 ) {
     if (entries.isEmpty()) return
     val start = initialIndex.coerceIn(0, entries.lastIndex)
@@ -444,7 +478,58 @@ fun NoteViewerScreen(
                         color = Color.White.copy(alpha = 0.72f)
                     )
                 }
+                if (current.aiCaption.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFF9AD1FF),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = buildString {
+                                append(current.aiCaption)
+                                if (current.aiCategory.isNotBlank()) append(" · ").append(current.aiCategory)
+                                if (current.aiTags.isNotEmpty()) append(" · ").append(current.aiTags.joinToString(" / "))
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.82f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { onAiDescribe(current) },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF9AD1FF).copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color(0xFF9AD1FF),
+                        disabledContentColor = Color(0xFF9AD1FF).copy(alpha = 0.4f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (current.aiCaption.isBlank()) "AI 识别这张图片" else "重新 AI 识别",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = { onDownload(current) },

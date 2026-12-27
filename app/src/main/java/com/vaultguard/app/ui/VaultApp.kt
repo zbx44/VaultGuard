@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -34,6 +35,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -55,9 +57,11 @@ import androidx.core.view.WindowCompat
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
+import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.home.HomeScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
+import com.vaultguard.app.ui.media.DuplicateScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
 import com.vaultguard.app.ui.media.NoteViewerScreen
@@ -78,6 +82,7 @@ private sealed interface Route {
     data object Media : Route
     data object PickAlbum : Route
     data class MediaViewer(val index: Int) : Route
+    data object Duplicates : Route
     data object Video : Route
     data object PickVideo : Route
     data class VideoPlayer(val id: String) : Route
@@ -91,7 +96,7 @@ private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
     Route.List, Route.Media, Route.Settings, Route.Video -> Route.Home
     Route.PickAlbum -> Route.Media
-    is Route.MediaViewer -> Route.Media
+    is Route.MediaViewer, Route.Duplicates -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
     is Route.NoteViewer -> Route.Detail(itemId)
     is Route.Detail, is Route.Editor -> Route.List
@@ -104,6 +109,7 @@ private fun Route.title(): String = when (this) {
     Route.Media -> "加密相册"
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
+    Route.Duplicates -> "重复图片检查"
     Route.Video -> "加密视频"
     Route.PickVideo -> "选择视频"
     is Route.VideoPlayer -> "播放视频"
@@ -296,7 +302,19 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     loadThumbnail = { id -> viewModel.loadImage(id, thumbnail = true) },
                     onPickClick = { route = Route.PickAlbum },
                     onOpen = { index -> route = Route.MediaViewer(index) },
-                    onDelete = { entry -> viewModel.deleteMediaImage(entry.id) {} }
+                    onDelete = { entry -> viewModel.deleteMediaImage(entry.id) {} },
+                    onScanDuplicates = {
+                        viewModel.scanDuplicates()
+                        route = Route.Duplicates
+                    },
+                    onAnalyzeAll = { viewModel.analyzeGalleryImages() }
+                )
+
+                Route.Duplicates -> DuplicateScreen(
+                    groups = state.duplicateGroups ?: emptyList(),
+                    busy = state.busy,
+                    loadThumbnail = { id -> viewModel.loadImage(id, thumbnail = true) },
+                    onDeleteSelected = { ids -> viewModel.deleteDuplicateImages(ids) }
                 )
 
                 Route.PickAlbum -> AlbumPickerScreen(
@@ -401,7 +419,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             }
                         },
-                        onDelete = { entry -> pendingNoteDelete = current.itemId to entry }
+                        onDelete = { entry -> pendingNoteDelete = current.itemId to entry },
+                        onAiDescribe = { entry -> viewModel.describeNoteImage(current.itemId, entry.id) }
                     )
                 }
 
@@ -431,7 +450,10 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     },
                     onShareExport = { viewModel.shareExport(activity) },
                     onExportToUri = { uri -> viewModel.exportToUri(activity, uri) },
-                    onImport = { uri, pwd, done -> viewModel.importFromUri(activity, uri, pwd, done) }
+                    onImport = { uri, pwd, done -> viewModel.importFromUri(activity, uri, pwd, done) },
+                    onImportLlmModels = { uris -> viewModel.importLlmModels(uris) },
+                    onReleaseLlmMemory = { viewModel.releaseLlmMemory() },
+                    onDeleteLlmModels = { viewModel.deleteLlmModels() }
                 )
             }
 
@@ -478,6 +500,57 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 viewModel.deleteNoteImage(itemId, entry.id) {}
             },
             onDismiss = { pendingNoteDelete = null }
+        )
+    }
+
+    state.aiResult?.let { result ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAiResult() },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("AI 识别结果", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column {
+                    Text(
+                        text = result.caption.ifBlank { "（模型未给出描述）" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (result.category.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "类别：${result.category}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (result.tags.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "标签：${result.tags.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "结果已加密保存；可把描述追加到条目的文字备注（不会改动密码、卡号等字段）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                if (result.itemId != null) {
+                    AppButton(
+                        text = "写入条目备注",
+                        onClick = { viewModel.appendAiResultToNote(result) }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissAiResult() }) { Text("关闭") }
+            }
         )
     }
 

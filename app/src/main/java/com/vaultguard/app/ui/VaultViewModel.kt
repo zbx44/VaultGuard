@@ -18,9 +18,15 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import androidx.media3.datasource.DataSource
 import com.vaultguard.app.VaultApplication
+import com.vaultguard.app.core.ai.AiPromptTemplates
+import com.vaultguard.app.core.ai.AiResultParser
+import com.vaultguard.app.core.ai.AiRecognition
+import com.vaultguard.app.core.ai.LlmModelStatus
+import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.storage.DuplicateGroup
 import com.vaultguard.app.core.storage.GallerySaveResult
 import com.vaultguard.app.core.storage.ImportResult
 import com.vaultguard.app.core.storage.MediaAlbumService
@@ -50,12 +56,20 @@ data class VaultUiState(
     val toast: String? = null,
     val lockedOutUntil: Long = 0L,
     val autoLockSeconds: Int = 60,
-    val clipboardClearSeconds: Int = 30
+    val clipboardClearSeconds: Int = 30,
+    /** 本地 AI 模型安装状态（模型文件位于应用私有目录） */
+    val llmStatus: LlmModelStatus = LlmModelStatus(),
+    /** 非 null 时展示「AI 识别结果」确认框 */
+    val aiResult: AiRecognition? = null,
+    /** 查重结果；null 表示尚未扫描 */
+    val duplicateGroups: List<DuplicateGroup>? = null
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val repository: VaultRepository =
         (application as VaultApplication).container.repository
+    private val localLlm: LocalLlm
+        get() = (getApplication() as VaultApplication).container.localLlm
 
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -80,7 +94,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
                     noteEntries = runCatching { repository.allNoteEntries() }.getOrDefault(emptyMap()),
                     autoLockSeconds = repository.autoLockSeconds,
-                    clipboardClearSeconds = repository.clipboardClearSeconds
+                    clipboardClearSeconds = repository.clipboardClearSeconds,
+                    llmStatus = localLlm.status()
                 )
             }
         }
@@ -333,7 +348,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             val outcome = repository.addMediaFromUris(context, uris)
-            _uiState.update { it.copy(busy = false) }
+            _uiState.update { it.copy(busy = false, duplicateGroups = null) }
             clearImageCache()
             refresh()
             if (outcome.added == 0) {
@@ -404,6 +419,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { repository.deleteMedia(id) }
             thumbnailCache.remove(id)
+            _uiState.update { it.copy(duplicateGroups = null) }
             showToast("已删除加密图片")
             refresh()
             onDone()
@@ -443,6 +459,166 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             thumbnailCache.remove("note:$imageId")
             refresh()
             onDone()
+        }
+    }
+
+    // ---------------- 本地 AI 模型与识别 ----------------
+
+    fun importLlmModels(uris: List<Uri>) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在导入本地模型…") }
+            val outcome = runCatching {
+                localLlm.importModels(uris) { message ->
+                    _uiState.update { it.copy(progressText = message) }
+                }
+            }
+            _uiState.update {
+                it.copy(busy = false, progressText = null, llmStatus = localLlm.status())
+            }
+            outcome.onSuccess { showToast(it) }
+                .onFailure { showToast("导入失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    fun deleteLlmModels() {
+        viewModelScope.launch {
+            runCatching { localLlm.deleteModels() }
+            _uiState.update { it.copy(llmStatus = localLlm.status()) }
+            showToast("已删除本地模型文件")
+        }
+    }
+
+    fun releaseLlmMemory() {
+        viewModelScope.launch {
+            runCatching { localLlm.releaseMemory() }
+            showToast("已释放本地模型占用的内存")
+        }
+    }
+
+    fun dismissAiResult() = _uiState.update { it.copy(aiResult = null) }
+
+    /** 对某条目的备注图片执行本地 AI 识别；结果写入加密索引并弹出确认框 */
+    fun describeNoteImage(itemId: String, imageId: String) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在识别图片（首次需加载模型）…") }
+            val outcome = runCatching {
+                val bytes = repository.readNoteImageBytes(itemId, imageId) ?: error("找不到这张备注图片")
+                val raw = try {
+                    localLlm.describeImage(bytes, AiPromptTemplates.NOTE_INSTRUCTION)
+                } finally {
+                    bytes.wipe()
+                }
+                val parsed = AiResultParser.parse(raw)
+                if (parsed.caption.isBlank() && parsed.tags.isEmpty()) error("模型没有给出有效结果，请重试")
+                repository.saveMediaAiResult(imageId, parsed.caption, parsed.tags, parsed.category, LocalLlm.MODEL_LABEL)
+                AiRecognition(imageId, itemId, parsed.caption, parsed.tags, parsed.category)
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            outcome.onSuccess { result ->
+                _uiState.update { it.copy(aiResult = result) }
+                refresh()
+            }.onFailure { showToast("识别失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    /** 把 AI 描述追加到条目文字备注（只追加 note 字段，不改任何敏感字段） */
+    fun appendAiResultToNote(result: AiRecognition) {
+        val itemId = result.itemId ?: return
+        viewModelScope.launch {
+            runCatching { repository.appendItemNote(itemId, "AI识别：${result.caption}") }
+                .onSuccess { showToast("已写入条目备注") }
+                .onFailure { showToast("写入失败：${it.message ?: "未知错误"}") }
+            _uiState.update { it.copy(aiResult = null) }
+            refresh()
+        }
+    }
+
+    /** 加密相册查重：完全相同（SHA-256）+ 近似重复（dHash 汉明距离） */
+    fun scanDuplicates() {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在检查重复图片…") }
+            val outcome = runCatching {
+                repository.findDuplicateGroups { done, total ->
+                    _uiState.update {
+                        it.copy(
+                            progressText = if (total > 0) "正在比对图片指纹 $done/$total…" else "正在检查重复图片…"
+                        )
+                    }
+                }
+            }
+            outcome.onSuccess { groups ->
+                _uiState.update { it.copy(busy = false, progressText = null, duplicateGroups = groups) }
+                showToast(if (groups.isEmpty()) "未发现重复或相似图片" else "发现 ${groups.size} 组重复/相似图片")
+            }.onFailure {
+                _uiState.update { it.copy(busy = false, progressText = null) }
+                showToast("查重失败：${it.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /** 删除查重界面勾选的重复图片，随后自动重新扫描 */
+    fun deleteDuplicateImages(ids: List<String>) {
+        if (ids.isEmpty() || _uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在删除所选重复图片…") }
+            val outcome = runCatching { repository.deleteGalleryImages(ids) }
+            if (outcome.isFailure) {
+                _uiState.update { it.copy(busy = false, progressText = null) }
+                showToast("删除失败：${outcome.exceptionOrNull()?.message ?: "未知错误"}")
+                return@launch
+            }
+            clearImageCache()
+            _uiState.update { it.copy(progressText = "正在重新检查重复图片…") }
+            val groups = runCatching { repository.findDuplicateGroups() }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    progressText = null,
+                    duplicateGroups = groups ?: it.duplicateGroups
+                )
+            }
+            refresh()
+            showToast("已删除 ${ids.size} 张重复图片")
+        }
+    }
+
+    /** 批量分析加密相册中尚未分析的图片（逐张串行，失败继续下一张） */
+    fun analyzeGalleryImages() {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            val targets = repository.mediaEntries().filter { it.aiCaption.isBlank() }
+            if (targets.isEmpty()) {
+                showToast("相册图片都已完成 AI 分析")
+                return@launch
+            }
+            if (!localLlm.status().installed) {
+                showToast("请先在「设置 → 本地 AI 模型」导入模型文件")
+                return@launch
+            }
+            _uiState.update { it.copy(busy = true, progressText = "正在加载本地模型…") }
+            var done = 0
+            var failed = 0
+            for ((index, entry) in targets.withIndex()) {
+                _uiState.update { it.copy(progressText = "正在分析图片 ${index + 1}/${targets.size}…") }
+                val ok = runCatching {
+                    val bytes = repository.readMediaBytes(entry.id) ?: error("读取失败")
+                    val raw = try {
+                        localLlm.describeImage(bytes, AiPromptTemplates.GALLERY_INSTRUCTION)
+                    } finally {
+                        bytes.wipe()
+                    }
+                    val parsed = AiResultParser.parse(raw)
+                    if (parsed.caption.isBlank() && parsed.tags.isEmpty()) error("无有效结果")
+                    repository.saveMediaAiResult(entry.id, parsed.caption, parsed.tags, parsed.category, LocalLlm.MODEL_LABEL)
+                }.isSuccess
+                if (ok) done++ else failed++
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            refresh()
+            showToast("AI 分析完成：成功 $done 张" + if (failed > 0) "，失败 $failed 张" else "")
         }
     }
 
@@ -570,6 +746,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun lock() {
         repository.lock()
         clearImageCache()
+        _uiState.update { it.copy(aiResult = null, duplicateGroups = null) }
+        // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载
+        viewModelScope.launch { runCatching { localLlm.releaseMemory() } }
         clipboardJob?.cancel()
         runCatching {
             (getApplication() as Context).getSystemService(Context.CLIPBOARD_SERVICE)

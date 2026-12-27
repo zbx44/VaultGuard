@@ -23,7 +23,17 @@ data class MediaEntry(
     val width: Int = 0,
     val height: Int = 0,
     /** 非空表示是某条目的图片备注（值为条目 ID）；为空且非视频则属于加密相册 */
-    val ownerItemId: String? = null
+    val ownerItemId: String? = null,
+    /** 明文 SHA-256（完全相同查重），仅存于加密索引内 */
+    val sha256: String = "",
+    /** 64 位感知哈希 dHash（近似重复初筛），仅图片 */
+    val perceptualHash: String = "",
+    /** 本地模型生成的分析结果（全部随索引加密） */
+    val aiCaption: String = "",
+    val aiTags: List<String> = emptyList(),
+    val aiCategory: String = "",
+    val aiAnalyzedAt: Long = 0L,
+    val aiModel: String = ""
 ) {
     val isVideo: Boolean get() = kind == MediaKind.VIDEO
     val isNoteImage: Boolean get() = ownerItemId != null

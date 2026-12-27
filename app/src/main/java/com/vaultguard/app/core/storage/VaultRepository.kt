@@ -12,6 +12,10 @@ import com.vaultguard.app.core.crypto.VideoCrypto
 import com.vaultguard.app.core.crypto.fromBase64
 import com.vaultguard.app.core.crypto.toBase64
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.media.DuplicateFinder
+import com.vaultguard.app.core.media.DuplicateGroupIds
+import com.vaultguard.app.core.media.ImageDigest
+import com.vaultguard.app.core.media.ImageFingerprint
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.media.VideoDataSource
 import com.vaultguard.app.core.model.MediaEntry
@@ -46,6 +50,13 @@ data class MediaAddOutcome(
     val added: Int,
     val failed: Int,
     val uris: List<Uri>
+)
+
+/** 重复图片分组（entries 已按 ID 映射回媒体条目） */
+data class DuplicateGroup(
+    val entries: List<MediaEntry>,
+    val exact: Boolean,
+    val minDistance: Int
 )
 
 /** 保存条目及其图片备注的结果 */
@@ -187,6 +198,7 @@ class VaultRepository(
                 return@forEachIndexed
             }
             val imageId = UUID.randomUUID().toString()
+            val fingerprint = ImageFingerprint.compute(prepared.bytes)
             val sealed = try {
                 MediaCrypto.sealNote(active.masterKey, item.id, imageId, prepared.bytes)
             } finally {
@@ -202,7 +214,9 @@ class VaultRepository(
                             size = sealed.size.toLong(),
                             addedAt = System.currentTimeMillis(),
                             kind = MediaKind.IMAGE,
-                            ownerItemId = item.id
+                            ownerItemId = item.id,
+                            sha256 = fingerprint.sha256,
+                            perceptualHash = fingerprint.perceptualHash
                         )
                     )
                 }
@@ -301,6 +315,104 @@ class VaultRepository(
         mediaStore.delete(imageId)
     }
 
+    // ---------------- 图库查重与本地 AI 结果 ----------------
+
+    /** 为历史图片补算 SHA-256 / 感知哈希（新导入的图片已在入库时计算） */
+    private suspend fun ensureGalleryFingerprints(
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<MediaEntry> {
+        val active = requireSession()
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
+        val pending = entries.filter {
+            !it.isVideo && !it.isNoteImage && (it.sha256.isBlank() || it.perceptualHash.isBlank())
+        }
+        if (pending.isEmpty()) return entries
+        pending.forEachIndexed { index, entry ->
+            onProgress(index, pending.size)
+            val bytes = runCatching {
+                mediaStore.read(entry.id)?.let { MediaCrypto.open(active.masterKey, entry.id, it) }
+            }.getOrNull()
+            if (bytes != null) {
+                val fp = try {
+                    ImageFingerprint.compute(bytes)
+                } finally {
+                    bytes.wipe()
+                }
+                val at = entries.indexOfFirst { it.id == entry.id }
+                if (at >= 0) {
+                    entries[at] = entries[at].copy(
+                        sha256 = fp.sha256,
+                        perceptualHash = fp.perceptualHash
+                    )
+                }
+            }
+        }
+        onProgress(pending.size, pending.size)
+        saveMediaIndex(entries)
+        return entries
+    }
+
+    /** 对加密相册图片做完全相同 + 近似重复检查，返回 ≥2 张的分组 */
+    suspend fun findDuplicateGroups(
+        threshold: Int = DuplicateFinder.DEFAULT_THRESHOLD,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
+        val entries = ensureGalleryFingerprints(onProgress).filter { !it.isVideo && !it.isNoteImage }
+        val byId = entries.associateBy { it.id }
+        val ids = DuplicateFinder.group(
+            entries.map { ImageDigest(it.id, it.sha256, it.perceptualHash) },
+            threshold
+        )
+        ids.map { g: DuplicateGroupIds ->
+            DuplicateGroup(g.ids.mapNotNull { byId[it] }, g.exact, g.minDistance)
+        }
+    }
+
+    /** 批量删除相册图片密文（用于「保留一张、删除其余」）；一次落盘索引 */
+    suspend fun deleteGalleryImages(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val active = requireSession()
+        val idSet = ids.toSet()
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries
+        val targets = entries.filter { it.id in idSet && !it.isNoteImage }
+        if (targets.isEmpty()) return
+        val remaining = entries.filterNot { it.id in idSet && !it.isNoteImage }
+        saveMediaIndex(remaining)
+        targets.forEach { mediaStore.delete(it.id) }
+    }
+
+    /** 把本地模型的图片分析结果写回加密媒体索引 */
+    suspend fun saveMediaAiResult(
+        id: String,
+        caption: String,
+        tags: List<String>,
+        category: String,
+        model: String
+    ) {
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries.toMutableList()
+        val index = entries.indexOfFirst { it.id == id }
+        if (index < 0) return
+        entries[index] = entries[index].copy(
+            aiCaption = caption.take(300),
+            aiTags = tags.map { it.take(20) }.filter { it.isNotBlank() }.distinct().take(8),
+            aiCategory = category.take(20),
+            aiAnalyzedAt = System.currentTimeMillis(),
+            aiModel = model.take(40)
+        )
+        saveMediaIndex(entries)
+    }
+
+    /** 把 AI 描述追加/写入条目文字备注（只追加到 note 字段，不改任何敏感字段） */
+    suspend fun appendItemNote(itemId: String, text: String) {
+        val active = requireSession()
+        val item = active.find(itemId) ?: return
+        val clean = text.trim().take(300)
+        if (clean.isBlank()) return
+        val note = if (item.note.isBlank()) clean else item.note.trimEnd() + "\n" + clean
+        active.upsert(item.copy(note = note.take(2000), updatedAt = System.currentTimeMillis()))
+        persist()
+    }
+
     private var indexCache: MediaIndex? = null
 
     private fun readMediaIndex(file: VaultFile, vmk: ByteArray): MediaIndex {
@@ -340,6 +452,7 @@ class VaultRepository(
                 continue
             }
             val id = UUID.randomUUID().toString()
+            val fingerprint = ImageFingerprint.compute(raw)
             val sealed = try {
                 MediaCrypto.seal(active.masterKey, id, raw)
             } finally {
@@ -349,7 +462,16 @@ class VaultRepository(
             val mime = MediaAlbumService.mimeType(context, uri) ?: "image/jpeg"
             runCatching { mediaStore.write(id, sealed) }
                 .onSuccess {
-                    entries.add(MediaEntry(id, name, mime, sealed.size.toLong()))
+                    entries.add(
+                        MediaEntry(
+                            id = id,
+                            name = name,
+                            mime = mime,
+                            size = sealed.size.toLong(),
+                            sha256 = fingerprint.sha256,
+                            perceptualHash = fingerprint.perceptualHash
+                        )
+                    )
                     succeededUris.add(uri)
                 }
                 .onFailure { failed++ }

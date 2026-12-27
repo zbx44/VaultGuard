@@ -25,8 +25,8 @@ android {
         applicationId = "com.vaultguard.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.5.0"
+        versionCode = 11
+        versionName = "1.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 仅保留实际使用的语言资源，裁掉 AndroidX 自带的几十种翻译
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
@@ -113,6 +113,9 @@ dependencies {
     // 应用内加密视频播放：ExoPlayer 通过自定义解密数据源按块读取密文，不写明文临时文件
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-ui:1.5.0")
+
+    // 本地多模态 LLM（:llm 独立进程服务 + libvaultllm.so），可复用于其他应用
+    implementation(project(":llmcore"))
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

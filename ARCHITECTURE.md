@@ -1,9 +1,9 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.5.0（versionCode 10）
+> 版本基线：v1.6.0（versionCode 11）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
-> 最近一次对照源码核对：2026-12-27。
+> 最近一次对照源码核对：2026-12-28。
 
 ---
 
@@ -23,7 +23,8 @@
 | 序列化 | `kotlinx.serialization-json` 1.7.3 |
 | 视频播放 | Media3 ExoPlayer + Media3 UI 1.5.0（自定义解密 `DataSource`） |
 | 异步 | Kotlin Coroutines 1.9.0 |
-| 测试 | JUnit4 + `kotlinx-coroutines-test`（JVM 单元测试 20 个） |
+| 本地多模态 AI | llama.cpp（`a08d6ab`）+ mtmd 交叉编译为 `libvaultllm.so`（arm64-v8a，CMake/Ninja/NDK r27c）；模型 Qwen3.5-0.8B Q4_K_M + mmproj-F16 |
+| 测试 | JUnit4 + `kotlinx-coroutines-test`（JVM 单元测试 30 个） |
 | 包名 / 应用名 | `com.vaultguard.app` / 私语 |
 
 ---
@@ -36,11 +37,28 @@ VaultGuard/
 ├── gradlew / gradlew.bat / gradle/wrapper/          # Gradle 8.9 Wrapper；仓库走国内镜像
 ├── keystore.properties                              # 正式签名配置（.gitignore，绝不入库）
 ├── keystore/siyu-release.jks                        # 正式签名密钥库（.gitignore）
-├── release-mapping/mapping-1.5.0.txt                # R8 混淆映射（.gitignore，本地留存）
-├── .build-tools/                                    # 本机 JDK17 / SDK35 / Gradle 工具链（.gitignore）
+├── release-mapping/mapping-1.6.0.txt                # R8 混淆映射（.gitignore，本地留存）
+├── .build-tools/                                    # 本机 JDK17 / SDK35 / Gradle / NDK r27c / CMake / llama.cpp（.gitignore）
+├── llm/
+│   ├── native/CMakeLists.txt                        # 独立 CMake 工程：add_subdirectory(llama.cpp) + JNI 桥接
+│   ├── native/llm_bridge.cpp                        # JNI：加载模型/mmproj、图片预处理、预填充、采样循环
+│   ├── build-android.sh                             # 交叉编译 → llmcore/src/main/jniLibs/arm64-v8a/libvaultllm.so
+│   └── (llama.cpp 源码在 .build-tools/llama.cpp，不随仓库提交)
+├── llmcore/                                         # 可复用 Android Library（可打包 AAR 给其他应用）
+│   ├── build.gradle.kts                             # com.android.library（根 build.gradle.kts 以 classpath 提供 AGP，适配离线）
+│   ├── consumer-rules.pro                           # 保留 LlmNative（JNI）/ LlmService（独立进程）
+│   └── src/main/
+│       ├── AndroidManifest.xml                      # 声明 LlmService，android:process=":llm"
+│       ├── java/com/vaultguard/llm/
+│       │   ├── LlmService.kt                        # :llm 进程绑定服务：单线程串行执行 load/describe/release/status
+│       │   ├── LlmClient.kt                         # 对外客户端：Messenger IPC + 超时 + 断连重连
+│       │   ├── LlmConfig.kt                         # threads/nCtx/nBatch/imageMaxTokens 默认值
+│       │   └── LlmNative.kt                         # object：System.loadLibrary("vaultllm") 与 5 个 external 方法
+│       └── jniLibs/arm64-v8a/libvaultllm.so         # 预编译原生库（约 9.15 MB，已 strip，仅导出 5 个 JNI 符号）
 ├── README.md
+├── PRODUCT.md
 └── app/
-    ├── build.gradle.kts                             # 依赖、签名、R8、资源收缩
+    ├── build.gradle.kts                             # 依赖（含 project(":llmcore")）、签名、R8、资源收缩
     ├── proguard-rules.pro                           # 序列化 / 枚举 / 密文字段名 / Media3 保留规则
     └── src/
         ├── main/
@@ -51,6 +69,10 @@ VaultGuard/
         │       ├── AppContainer.kt                  # 手动 DI 容器（服务单例装配）
         │       ├── MainActivity.kt                  # 单 Activity：FLAG_SECURE、前后台观察、setContent
         │       ├── core/
+        │       │   ├── ai/
+        │       │   │   ├── LocalLlm.kt              # 应用侧门面：模型导入(SHA/GGUF 魔数/空间校验)、状态、识别、释放
+        │       │   │   ├── AiResultParser.kt        # 解析「描述/标签/类别」三行输出（宽松兜底）
+        │       │   │   └── AiModels.kt              # AiRecognition + AiPromptTemplates
         │       │   ├── crypto/
         │       │   │   ├── CryptoConstants.kt       # 迭代次数、AAD 命名空间、退避阶梯
         │       │   │   ├── KeyDerivation.kt         # PBKDF2-HMAC-SHA256 → KEK
@@ -62,7 +84,11 @@ VaultGuard/
         │       │   │   ├── VideoCrypto.kt           # SYV1 分块视频加密格式 + 随机读 Reader
         │       │   │   └── LegacyKeyCleanup.kt      # 清理旧指纹 Keystore 包装密钥
         │       │   ├── media/
-        │       │   │   └── VideoDataSource.kt       # 给 ExoPlayer 的按需分块解密数据源
+        │       │   │   ├── VideoDataSource.kt       # 给 ExoPlayer 的按需分块解密数据源
+        │       │   │   ├── NoteImageProcessor.kt    # 备注图：方向旋正、长边≤2048、JPEG88、剥离 EXIF（纯内存）
+        │       │   │   ├── LlmImagePreparer.kt      # 送入本地模型前：长边≤768、JPEG82（纯内存）
+        │       │   │   ├── ImageFingerprint.kt      # SHA-256 精确 + dHash 64 位感知哈希
+        │       │   │   └── DuplicateFinder.kt       # 纯算法查重：并查集 + 汉明距离阈值 + 连通分量（JVM 可测）
         │       │   ├── model/
         │       │   │   ├── VaultItem.kt             # 条目模型 / ItemType / CustomField
         │       │   │   └── EncryptedMedia.kt        # MediaEntry / MediaIndex / 导出附件模型
@@ -210,6 +236,9 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | `vault/media/<uuid>.thumb.enc` | 视频缩略图密文 | 是（VMK + GCM） |
 | `cacheDir/exports/vaultguard-<时间>.vault` | 分享导出用的临时备份文件 | 是（整包密文） |
 | `cacheDir/import-<uuid>/` | ZIP 备份解包临时目录，导入结束 `deleteRecursively` | 解包出的仍是密文 |
+| `llm/qwen3.5-0.8b-q4_k_m.gguf` | 本地多模态主模型（Qwen3.5-0.8B Q4_K_M，约 508 MB），用户经 SAF 导入后复制到此，固定文件名 | 否（公开开源模型，不含用户数据；不随 APK 打包、不参与备份） |
+| `llm/mmproj-f16.gguf` | 视觉投影模型（mmproj-F16，约 196 MB） | 否 |
+| `cacheDir/note-camera/` | 条目图片备注「拍照」临时文件（FileProvider 授权相机写入），保存成功或取消后删除 | 拍照原图明文（临时） |
 | SharedPreferences `vaultguard_prefs` | `auto_lock_seconds`(默认 60)、`clipboard_clear_seconds`(默认 30) | 非敏感偏好 |
 
 ### 5.1 `VaultFile`（`vault.enc.json`）字段
@@ -242,7 +271,7 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | 文件 | 职责 |
 |---|---|
 | `VaultApplication` | 创建 `AppContainer(this)`，暴露给 ViewModel |
-| `AppContainer` | 启动即清理旧指纹 Key；持有 `VaultCryptoService`、`VaultStore`、`EncryptedMediaStore`、`SettingsStore`、`ExportImportService`、`VaultRepository` |
+| `AppContainer` | 启动即清理旧指纹 Key；持有 `VaultCryptoService`、`VaultStore`、`EncryptedMediaStore`、`SettingsStore`、`ExportImportService`、`VaultRepository`、`LocalLlm` |
 | `MainActivity` | 设置 `FLAG_SECURE`；注册 `DefaultLifecycleObserver`（`onStop→onAppBackground`、`onStart→onAppForeground`）；`setContent { VaultGuardTheme { VaultApp(viewModel, this) } }` |
 
 ### 6.2 Crypto 层
@@ -494,6 +523,44 @@ sequenceDiagram
 
 ---
 
+### 8.9 本地多模态 AI 与重复检查（v1.6.0）
+
+**目标**：在无网络权限的前提下，用手机本地小模型完成「条目图片备注识别」与「加密相册图片 AI 分析、重复检查」，模型内存可与主进程隔离、可复用。
+
+1. **模型与运行时**
+   - 模型：Qwen3.5-0.8B（Unsloth `Qwen3.5-0.8B-GGUF`），主模型 `Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 字节，SHA-256 `bd258782…21dc517`）+ 视觉投影 `mmproj-F16.gguf`（204,987,232 字节，SHA-256 `56e4c6cf…a2453`），Apache-2.0；`general.architecture=qwen35`。
+   - 运行时：llama.cpp（HEAD `a08d6ab`，含 `tools/mtmd` 多模态 C API）用 NDK r27c + CMake 3.31 + Ninja 交叉编译为单一 `libvaultllm.so`（arm64-v8a，android-28，`c++_static`，`GGML_OPENMP=OFF`、`GGML_NATIVE=OFF`、`LLAMA_BUILD_TOOLS/TESTS/EXAMPLES/SERVER/APP=OFF`、`LLAMA_BUILD_MTMD=ON`、`MTMD_VIDEO=OFF`），静态链接 `mtmd + llama + ggml + vendor-*`，`--gc-sections` + `llvm-strip --strip-debug` 后约 9.15 MB，仅导出 5 个 JNI 符号。
+   - JNI 桥接：`llm/native/llm_bridge.cpp`（`com.vaultguard.llm.LlmNative`）：`nativeLoad(model, mmproj, threads, nCtx, nBatch, imageMaxTokens)`、`nativeDescribe(jpeg, prompt, maxTokens)`、`nativeRelease`、`nativeIsLoaded`、`nativeLastError`。全局单实例 + `std::mutex` 串行。
+   - 请求流程（native）：`llama_model_load_from_file`（CPU，自动 mmap）→ `llama_init_from_model`（`n_ctx=2048`、`n_batch=512`、`no_perf=true`）→ `mtmd_init_from_file`（`use_gpu=false`、`image_max_tokens=256`）→ 采样链 `penalties(64,1.05) → top_k(40) → top_p(0.9) → temp(0.3) → dist(seed)` + `llama_batch_ext`。每次识别：`llama_memory_clear` → `llama_sampler_reset` → `mtmd_helper_bitmap_init_from_buf`（Wuffs 解码 JPEG）→ `mtmd_tokenize`（文本含 `<__media__>`）→ `mtmd_helper_eval_chunks` → 逐 token 采样（终止于 EOG 或 `<|im_end|>` 或达到上限）。
+   - 提示词包装：native 侧按 Qwen3.5 ChatML 非思考模式拼接 `<|im_start|>user\n<__media__>\n{指令}<|im_end|>\n<|im_start|>assistant\n thinking\n\n</think>\n\n`（`add_special=true`），避免 0.8B 基础补全跑偏；Kotlin 侧只提供 `<__media__>` 占位标记 + 中文指令。
+
+2. **`:llm` 独立进程与可复用模块 `:llmcore`**
+   - `llmcore` 是 Android Library，被 `:app` 以 `implementation(project(":llmcore"))` 引用；其他应用可直接依赖其 AAR（含 `.so`、Manifest 与混淆规则），无需重写推理代码。
+   - 库内 Manifest 声明 `com.vaultguard.llm.LlmService`（`android:exported=false`、`android:process=":llm"`）；模型常驻 `:llm` 进程，主进程只负责 UI。应用锁定、设置点「释放模型内存」或进程被回收即释放；模型加载失败/内存不足以负错误码 + 中文原因返回。
+   - IPC：`LlmClient`（suspend）→ `Messenger` + `Bundle`（byte[] 传 768px JPEG）→ `LlmService` 单线程 `ExecutorService` 串行处理 `MSG_LOAD / MSG_DESCRIBE / MSG_RELEASE / MSG_STATUS`，`replyTo` 回传 `ok/error/text`。客户端按 `bindService(BIND_AUTO_CREATE)` 懒绑定，`onServiceDisconnected` 清空 messenger 下次重连；`loadModel` 幂等（服务记录已加载 key，参数一致直接返回）。
+   - 文件：`LlmService.kt`（服务实现）、`LlmClient.kt`（客户端，`LlmConfig(threads=4, nCtx=2048, nBatch=512, imageMaxTokens=256)`）、`LlmNative.kt`（JNI 声明，`loadLibrary("vaultllm")`）、`LlmConfig.kt`。
+   - 复用约定：模型文件路径由调用方传入；VaultGuard 约定放 `filesDir/llm/`，其他应用可放自己的目录或共享位置。注意 `.so` 目前仅 `arm64-v8a`。
+
+3. **模型管理（应用侧 `LocalLlm`）**
+   - 设置 →「本地 AI 模型（离线）」：「导入模型文件」用 SAF `OpenMultipleDocuments` 一次多选主模型 + mmproj（按文件名含 `mmproj` 区分，均需 `.gguf`）；导入前释放 `:llm` 内旧模型、检查可用空间（文件大小 + 128 MB 余量）；流式复制到 `*.part` → 校验 GGUF 魔数 + 最小 1 MB → 原子改名到固定文件名；`*/*` 选择器，不申请存储权限（SAF 授权）。
+   - 「释放模型内存」→ `LlmClient.releaseModel()`；「删除模型」→ 释放 + 删除两个文件；`refresh()` 时刷新 `VaultUiState.llmStatus`。
+
+4. **条目图片备注 AI 识别**
+   - `NoteViewerScreen` 底部「AI 识别这张图片 / 重新 AI 识别」→ `VaultViewModel.describeNoteImage(itemId, imageId)` → `readNoteImageBytes` 解密 → `LlmImagePreparer`（长边 ≤768、JPEG82，纯内存，用完 `wipe`）→ `LocalLlm.describeImage(bytes, AiPromptTemplates.NOTE_INSTRUCTION)` → `AiResultParser.parse`（宽松解析「描述/标签/类别」，失败退化为首行）→ `saveMediaAiResult` 写回加密媒体索引 → `VaultUiState.aiResult` 弹出确认框：显示描述/类别/标签，可「写入条目备注」→ `appendItemNote(itemId, "AI识别：<描述>")`（只追加 `note` 字段，不动任何敏感字段），或「关闭」。
+   - 备注图 AI 结果也随 `MediaEntry.aiCaption/aiTags/aiCategory/aiAnalyzedAt/aiModel` 加密保存，`NoteViewerScreen` 在图片下方展示。
+
+5. **加密相册图片 AI 分析**
+   - 相册页「AI 分析图片」→ `VaultViewModel.analyzeGalleryImages()`：对 `aiCaption` 为空的相册图片（不含视频、不含备注图）逐张 `readMediaBytes` → 预处理 → `GALLERY_INSTRUCTION` → 解析 → `saveMediaAiResult`，进度遮罩显示 `正在分析图片 i/n`，单张失败继续；完成后刷新列表，`MediaViewerScreen` 底部显示 `AI：描述 · 类别 · 标签`。
+   - 模型未安装时提示先到设置导入。
+
+6. **重复图片检查（v1.6.0）**
+   - 指纹：`ImageFingerprint.compute(bytes)` = 明文 SHA-256（精确）+ dHash 64 位（9×8 灰度相邻比较，16 位十六进制）。新导入图片在 `addMediaFromUris` 入库时计算；历史图片首次查重由 `ensureGalleryFingerprints` 逐张解密补算并写回索引。
+   - 算法：`DuplicateFinder.group(digests, threshold=8)`（纯 Kotlin、无 Android 依赖、已单测）：SHA-256 相同或 dHash 汉明距离 ≤8 的图片两两并查集合并，返回 ≥2 张的连通分量，按「完全相同优先 → 组大小 → 最小距离」排序。
+   - UI：相册页「重复图片检查」→ `scanDuplicates()`（进度 `正在比对图片指纹 i/n`）→ `Route.Duplicates` → `DuplicateScreen`：每组第一张默认保留，其余默认勾选「待删除」；每组全部勾选时禁用删除并提示；「删除所选 K 张」→ `deleteGalleryImages(ids)`（只删相册图片，不删备注图/视频；一次落盘索引后删除密文）→ 自动重扫刷新结果。扫描结果存 `VaultUiState.duplicateGroups`，相册增删图片或锁定时清空。
+
+7. **安全边界**
+   - 全程无网络权限；图片、模型、AI 结果都不出设备；送模型的图片只在内存中以 768px JPEG 存在，用后清零；AI 结果与指纹仅写入已加密的媒体索引；模型文件不打包进 APK、不参与备份。
+
 ## 9. 构建、签名与发布
 
 ### 9.1 工具链与命令
@@ -502,13 +569,27 @@ sequenceDiagram
 - 常用命令（在 `VaultGuard/` 下）：
 
 ```bash
-./gradlew testDebugUnitTest     # JVM 单测（20 个）
+./gradlew testDebugUnitTest     # JVM 单测（30 个）
 ./gradlew assembleDebug         # 调试包 → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease       # 正式包（R8+资源收缩+签名）→ app/build/outputs/apk/release/app-release.apk
 ```
 
 - Windows 下若中文路径导致 AAPT/测试执行器异常，本机使用 ASCII 镜像目录 `D:\vaultguard-build\project`（`D:\vaultguard-build` 为联接）构建；工具链与 Gradle 缓存位于 `.build-tools` / `gradle-home`。
 - `settings.gradle.kts` 使用阿里云 / 腾讯云 Maven 镜像；依赖解析不需要外网缓存以外的配置。
+- `:llmcore` 模块：根 `build.gradle.kts` 的 `buildscript` 以 `classpath("com.android.tools.build:gradle:8.7.3")` 引入 AGP，子模块 `plugins { id("com.android.library") }` 不写版本、不再解析插件标记，保证离线构建可用；并显式 `buildToolsVersion = "35.0.0"`、`minSdk = 28`。
+- 原生库构建（需要 `.build-tools/llama.cpp`、`android-ndk-r27c`、`cmake-pkg/bin/{cmake,ninja}`）：
+
+```bash
+bash llm/build-android.sh
+# 等价的 CMake 配置（本机在 D://vaultguard-build 用 ASCII 路径执行）：
+#   cmake -G Ninja -S llm/native -B <build> -DCMAKE_TOOLCHAIN_FILE=<ndk>/build/cmake/android.toolchain.cmake \
+#     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+#     -DCMAKE_BUILD_TYPE=Release -DLLAMA_SRC=<llama.cpp 路径>
+#   cmake --build <build> --target vaultllm -j 8
+# 产物：libvaultllm.so → llmcore/src/main/jniLibs/arm64-v8a/libvaultllm.so
+```
+
+- 模型文件（不随仓库/APK）：`D://workbuddy工作区//个人密码保险箱//模型//Qwen3.5-0.8B//{Qwen3.5-0.8B-Q4_K_M.gguf, mmproj-F16.gguf}`，来自 `hf-mirror.com/unsloth/Qwen3.5-0.8B-GGUF`；用户复制到手机后在应用内设置页一次多选导入。
 
 ### 9.2 签名与混淆
 
@@ -518,11 +599,13 @@ sequenceDiagram
 - 混淆映射输出到 `release-mapping/mapping-<version>.txt`（本地留存，用于还原线上崩溃堆栈；不入库）。
 - 交付流程：构建 → `apksigner verify`（v2/v3）与 `zipalign -c` 校验 → 复制 `app-release.apk` 为 `安装包/私语-v<version>-release.apk`；旧版本包与映射是否保留以用户指示为准。
 
-### 9.3 当前交付基线（v1.5.0）
+### 9.3 当前交付基线（v1.6.0）
 
-- APK：`D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.5.0-release.apk`（3,772,389 字节 ≈3.60 MiB），SHA-256 `1dbd3c84c5d0e3bf36c94a49c0d51f975cb2ffde1330d1868e25443d985cd056`，v2+v3 签名，与 v1.4.0 同证书可覆盖升级。
-- 测试：`assembleRelease testDebugUnitTest` 通过，17/17 单测通过，零代码警告。
-- 未做：真机/模拟器点击与播放验证（本机无设备）；m3u8/HLS 未支持。
+- APK：`D://workbuddy工作区//个人密码保险箱//安装包//私语-v1.6.0-release.apk`（13,045,919 字节 ≈12.44 MiB，含 `lib/arm64-v8a/libvaultllm.so` 9,152,200 字节），SHA-256 `65be5e04df132e6068c0a17324a2a0c86f666c458de95ebbdabff42a0c5e1609`，v2+v3 签名（v3 校验通过），versionCode 11 / versionName 1.6.0，与 v1.5.0 同证书可覆盖升级。
+- 权限不变：`READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`；无网络权限；不新增 `CAMERA`。本地 AI 依赖 `arm64-v8a`（其他 ABI 无 `libvaultllm.so`）。
+- 测试：`testDebugUnitTest` 30/30 通过（`CryptoCoreTest` 21、`DuplicateFinderTest` 4、`AiResultParserTest` 5）；`assembleRelease` 成功。
+- 模型文件：`模型\Qwen3.5-0.8B\Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453`）；需用户手动导入应用（不随 APK）。
+- 未做：真机/模拟器实测（本机无设备）——原生推理加载/耗时/识别质量、模型导入与 UI 流程均待 Mate50 验证；m3u8/HLS 仍未支持。
 
 ### 9.4 Git 提交与远端同步
 
@@ -559,6 +642,9 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 11. 空视频（仅头）与缩略图 AAD 绑定。
 12. 条目图片备注 AAD 绑定条目 ID 与图片 ID（换条目/换图片/按相册 AAD 打开均失败）；旧 `VaultItem`/`MediaEntry` 缺省 `noteImageIds`/`ownerItemId` 兼容。
 
+13. `DuplicateFinderTest`（4 个，JVM 无 Android 依赖）：SHA-256 相同即使无感知哈希也成组；dHash 阈值内（距离 2）成组而距离 16 不成组；空感知哈希不参与近似匹配、`hammingHex` 对非 16 位输入返回 65、全 0 与全 1 距离 64；阈值包含边界且传递链（a-b=4, b-c=4, a-c=8）合并为一组。
+14. `AiResultParserTest`（5 个）：标准三行（含 `<|im_start|>`/`<|im_end|>`）解析；编号/英文冒号/Tags 前缀与标签去重；非结构化输出退化为首行描述；纯特殊 token 输出为空；`LocalLlm.cleanOutput` 去特殊 token 与截断后缀。
+
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 
 ---
@@ -577,6 +663,8 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 - **签名/映射**：`keystore.properties`、`keystore/`、`release-mapping/` 均不入库；本机若丢失将无法产出可覆盖升级的包，必须另行离线备份。R8 混淆后新加 `@Serializable` 类/枚举若未遵循现有 proguard 规则，可能导致旧密文读不出，改动数据模型时务必跑迁移测试。
 - **权限**：不申请网络权限是刻意设计；任何引入联网 SDK/库都要确认不会合并网络权限并违背产品承诺。
 - **README 与文档**：README 是面向使用者的概览；架构细节以本文件为准，出现差异先改文档再改代码或反之同步。
+- **本地 AI（v1.6.0）**：`libvaultllm.so` 仅编译了 `arm64-v8a`（32 位/模拟器 x86 设备无法使用本地 AI）；模型 732 MB 需用户手动导入且占内部存储；Qwen3.5-0.8B 为 0.8B 小模型，识别描述质量与速度有限（4 线程预估数秒~数十秒/张，未经真机量化）；推理未在真机验证（`mtmd_helper_eval_chunks`/`llama_batch_ext` 流程仅编译通过，未运行）；首次加载模型会有数秒卡顿，批量 AI 分析逐张串行、耗时随张数线性增长；`LlmClient` 单连接、单请求超时 240s，若 `:llm` 进程被系统杀死会丢失已加载模型，下次调用自动重新加载；模型释放依赖锁库/手动/进程回收，未做低内存回调监听。
+- **重复检查范围**：仅加密相册图片（不含条目备注图与视频）；dHash 对旋转/大幅裁剪/拼接不敏感，可能漏检或误报（阈值 8 可调）；历史图片首次扫描需逐张解密计算指纹，图多时有一次性耗时。
 
 ---
 
@@ -594,6 +682,11 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 
 ### 新增媒体类型
 在 `MediaKind` 增加常量；`EncryptedMediaStore` 已有 `suffix` 与通用 `fileFor`；在 `VaultRepository` 增加对应 `add…FromUris` 与 `…Entries`；如需流式加密可复用 `VideoCrypto` 的分块思路；别忘了 `EncryptedMediaStore.delete`、备份打包/还原与 `Import` 清理分支。
+
+### 其他应用复用本地 LLM
+1. 本地发布 `:llmcore` AAR（`./gradlew :llmcore:assembleRelease`，产物在 `llmcore/build/outputs/aar/`），或直接把 `llmcore/` 作为源码模块引入目标工程。
+2. 目标工程 `implementation(project(":llmcore"))` 或 `implementation(files("libs/llmcore-release.aar"))`；依赖 `kotlinx-coroutines-android`；`:llm` 进程服务已由库 Manifest 自动合并，无需手动声明。
+3. 调用 `LlmClient(context).loadModel(modelPath, mmprojPath)` → `describeImage(jpegBytes, "<__media__>\n指令")`；模型文件路径由调用方提供并自行负责导入/存储。修改原生部分后需重跑 `llm/build-android.sh` 并替换 `jniLibs`。
 
 ### 评审清单
 改完任何功能必须过：`testDebugUnitTest` + `assembleRelease` → 检查 APK 权限/签名（无网络、无 USE_BIOMETRIC）→ 旧版数据/备份兼容 → 更新 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md`（如需）→ **提交并推送到 `origin main`，确认远端与本地 HEAD 一致**。

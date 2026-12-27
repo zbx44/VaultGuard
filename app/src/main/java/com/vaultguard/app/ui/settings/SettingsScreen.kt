@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.storage.SettingsStore
 import com.vaultguard.app.core.util.PasswordTools
 import com.vaultguard.app.ui.VaultUiState
@@ -60,7 +61,10 @@ fun SettingsScreen(
     onChangeMasterPassword: (CharArray, CharArray, (Boolean) -> Unit) -> Unit,
     onShareExport: () -> Unit,
     onExportToUri: (Uri) -> Unit,
-    onImport: (Uri, CharArray, (Boolean) -> Unit) -> Unit
+    onImport: (Uri, CharArray, (Boolean) -> Unit) -> Unit,
+    onImportLlmModels: (List<Uri>) -> Unit,
+    onReleaseLlmMemory: () -> Unit,
+    onDeleteLlmModels: () -> Unit
 ) {
     var oldPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
@@ -75,6 +79,11 @@ fun SettingsScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) { pendingImportUri = uri; importPwd = "" } }
+
+    // 一次多选主模型 GGUF 与 mmproj-F16.gguf（按文件名自动区分）
+    val llmModelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) onImportLlmModels(uris) }
 
     val assessment = remember(newPwd) { PasswordTools.assessMasterPassword(newPwd) }
     val canChangePwd = oldPwd.isNotEmpty() &&
@@ -148,6 +157,53 @@ fun SettingsScreen(
                 label = { if (it == 0) "不自动清空" else "$it 秒" },
                 onSelect = onClipboardChange
             )
+        }
+
+        SectionCard("本地 AI 模型（离线）") {
+            Text(
+                text = "图片识别、图库查重分析全部在本机完成；应用无网络权限，图片与模型都不会上传。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            StatusRow(
+                "模型状态",
+                when {
+                    state.llmStatus.installed -> "已安装"
+                    state.llmStatus.totalBytes > 0 -> "文件不完整"
+                    else -> "未安装"
+                }
+            )
+            if (state.llmStatus.totalBytes > 0) {
+                StatusRow("占用空间", LocalLlm.fmtMb(state.llmStatus.totalBytes))
+            }
+            StatusRow("推荐模型", "Qwen3.5-0.8B（Q4_K_M）+ mmproj-F16")
+            StatusRow("运行方式", "独立 :llm 进程 · 锁定时释放内存")
+            Text(
+                text = "把 qwen3.5-0.8b-q4_k_m.gguf 与 mmproj-f16.gguf（或下载的 Qwen3.5-0.8B-Q4_K_M.gguf、mmproj-F16.gguf）放到手机 Download 目录，点下方按钮一次多选两个文件即可导入。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AppButton(
+                text = if (state.llmStatus.installed) "更换模型文件" else "导入模型文件（GGUF + mmproj）",
+                onClick = { llmModelLauncher.launch(arrayOf("*/*")) },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppOutlinedButton(
+                    text = "释放模型内存",
+                    onClick = onReleaseLlmMemory,
+                    enabled = !state.busy && state.llmStatus.installed,
+                    modifier = Modifier.weight(1f)
+                )
+                AppOutlinedButton(
+                    text = "删除模型",
+                    onClick = onDeleteLlmModels,
+                    enabled = !state.busy && state.llmStatus.totalBytes > 0,
+                    danger = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         SectionCard("修改主密码") {

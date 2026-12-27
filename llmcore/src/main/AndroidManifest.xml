@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 本地 LLM 推理运行在独立 :llm 进程，进程退出即释放模型内存 -->
+    <application>
+        <service
+            android:name="com.vaultguard.llm.LlmService"
+            android:exported="false"
+            android:process=":llm" />
+    </application>
+</manifest>
