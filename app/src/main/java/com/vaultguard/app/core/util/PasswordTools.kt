@@ -4,7 +4,7 @@ import com.vaultguard.app.core.crypto.AesGcmCipher
 import kotlin.math.log2
 
 data class GeneratorOptions(
-    val length: Int = 20,
+    val length: Int = PasswordTools.DEFAULT_GENERATOR_LENGTH,
     val upper: Boolean = true,
     val lower: Boolean = true,
     val digits: Boolean = true,
@@ -29,6 +29,11 @@ object PasswordTools {
     /** 主密码的最低长度要求 */
     const val MIN_MASTER_PASSWORD_LENGTH = 6
 
+    /** 密码生成器：默认 10 位，可在 6~20 位之间调整 */
+    const val DEFAULT_GENERATOR_LENGTH = 10
+    const val MIN_GENERATOR_LENGTH = 6
+    const val MAX_GENERATOR_LENGTH = 20
+
     private const val UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     private const val LOWER = "abcdefghijklmnopqrstuvwxyz"
     private const val DIGITS = "0123456789"
@@ -44,7 +49,7 @@ object PasswordTools {
             if (options.symbols) add(SYMBOLS.filterOut(options.excludeAmbiguous))
         }
         require(groups.isNotEmpty()) { "至少选择一个字符集" }
-        val length = options.length.coerceIn(8, 64)
+        val length = options.length.coerceIn(MIN_GENERATOR_LENGTH, MAX_GENERATOR_LENGTH)
         require(length >= groups.size) { "密码长度过短" }
         val all = groups.joinToString("")
         val chars = groups.mapTo(mutableListOf()) { it[secureIndex(it.length)] }

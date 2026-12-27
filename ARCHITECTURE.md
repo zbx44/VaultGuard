@@ -513,7 +513,7 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 1. PBKDF2 稳定派生、错误密码不同。
 2. AES-GCM AAD 往返、密文被改/AAD 不匹配抛 `AEADBadTagException`。
 3. `VaultFile` JSON 往返且不含 `password` 字样。
-4. 密码生成器选项/长度/字符集齐全；主密码强度评估；6 位最低规则与弱密码提示。
+4. 密码生成器默认 10 位、范围 6~20 位（超界自动夹取）、选项/字符集齐全；主密码强度评估；6 位最低规则与弱密码提示。
 5. 旧 `biometric*` JSON 字段被忽略且重写后消失。
 6. TOTP 符合 RFC 6238 测试向量、Base32 非法/6 位/剩余秒数。
 7. 图片加密往返与 ID 绑定；媒体索引往返；旧 `VaultItem` JSON 缺省字段兼容。

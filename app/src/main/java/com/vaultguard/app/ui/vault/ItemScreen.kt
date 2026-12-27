@@ -568,8 +568,8 @@ fun ItemEditorScreen(
 
 @Composable
 private fun GeneratorPanel(onGenerated: (String) -> Unit) {
-    var length by remember { mutableIntStateOf(20) }
-    var options by remember { mutableStateOf(GeneratorOptions()) }
+    var length by remember { mutableIntStateOf(PasswordTools.DEFAULT_GENERATOR_LENGTH) }
+    var options by remember { mutableStateOf(GeneratorOptions(length = PasswordTools.DEFAULT_GENERATOR_LENGTH)) }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -589,15 +589,15 @@ private fun GeneratorPanel(onGenerated: (String) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "长度：${length} 位",
+                text = "长度：${length} 位（${PasswordTools.MIN_GENERATOR_LENGTH}–${PasswordTools.MAX_GENERATOR_LENGTH}）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Slider(
                 value = length.toFloat(),
                 onValueChange = { length = it.roundToInt() },
-                valueRange = 8f..48f,
-                steps = 40
+                valueRange = PasswordTools.MIN_GENERATOR_LENGTH.toFloat()..PasswordTools.MAX_GENERATOR_LENGTH.toFloat(),
+                steps = PasswordTools.MAX_GENERATOR_LENGTH - PasswordTools.MIN_GENERATOR_LENGTH - 1
             )
             OptionSwitch("大写字母", options.upper) { options = options.copy(upper = it) }
             OptionSwitch("小写字母", options.lower) { options = options.copy(lower = it) }

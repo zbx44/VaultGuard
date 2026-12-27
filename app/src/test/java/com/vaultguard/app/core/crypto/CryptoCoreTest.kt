@@ -76,13 +76,30 @@ class CryptoCoreTest {
     @Test
     fun generatorRespectsOptionsAndLength() {
         val pwd = PasswordTools.generate(
-            GeneratorOptions(length = 24, upper = true, lower = true, digits = true, symbols = true)
+            GeneratorOptions(length = 20, upper = true, lower = true, digits = true, symbols = true)
         )
-        assertEquals(24, pwd.length)
+        assertEquals(20, pwd.length)
         assertTrue(pwd.any { it.isUpperCase() })
         assertTrue(pwd.any { it.isLowerCase() })
         assertTrue(pwd.any { it.isDigit() })
         assertTrue(pwd.any { it in "!@#$%^&*()-_=+[]{}:,.?/" })
+    }
+
+    @Test
+    fun generatorDefaultsToTenAndClampsToSixToTwenty() {
+        assertEquals(10, GeneratorOptions().length)
+        assertEquals(10, PasswordTools.generate(GeneratorOptions()).length)
+        assertEquals(6, PasswordTools.generate(GeneratorOptions(length = 3)).length)
+        assertEquals(20, PasswordTools.generate(GeneratorOptions(length = 99)).length)
+        // 默认 10 位且四类字符全开时，每类至少出现一次
+        repeat(20) {
+            val pwd = PasswordTools.generate(GeneratorOptions())
+            assertEquals(10, pwd.length)
+            assertTrue(pwd.any { it.isUpperCase() })
+            assertTrue(pwd.any { it.isLowerCase() })
+            assertTrue(pwd.any { it.isDigit() })
+            assertTrue(pwd.any { it in "!@#$%^&*()-_=+[]{}:,.?/" })
+        }
     }
 
     @Test
