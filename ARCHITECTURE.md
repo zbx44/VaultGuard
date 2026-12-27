@@ -583,7 +583,7 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 ## 12. 扩展指南
 
 ### 新增条目类型
-1. `ItemType` 追加枚举（中文 `displayName`，需要可创建则保持 `selectable=true`）；同步确认 `proguard-rules.pro` 的枚举保留仍生效（针对整个包）。
+1. `ItemType` 追加枚举（中文 `displayName`，需要可创建则保持 `selectable=true`；当前 `SECURE_NOTE` 与 `OTP` 的 `selectable=false`，新建入口隐藏但旧数据仍可解码/展示）；同步确认 `proguard-rules.pro` 的枚举保留仍生效（针对整个包）。
 2. `VaultItem` 追加带默认值的字段（保证旧密文可反序列化）。
 3. `VaultItemFields.fieldsFor/updateField/searchableText` 补齐字段规格；`ItemScreen` 的 `ItemCard` 图标/详情展示按需补 `when` 分支；`VaultItem.subtitle` 补副标题。
 4. 添加测试（旧 JSON 兼容、往返），构建 release 并人工核对旧库仍可解锁。

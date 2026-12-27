@@ -11,7 +11,8 @@ enum class ItemType(val displayName: String, val selectable: Boolean = true) {
     SECURE_NOTE("安全笔记", false),
     CARD("银行卡"),
     IDENTITY("身份信息"),
-    OTP("动态口令"),
+    /** 新建入口隐藏（用户 2026-12-27 确认暂不需要动态口令）；底层生成与旧条目仍保留 */
+    OTP("动态口令", false),
     CUSTOM("自定义");
 
     companion object {

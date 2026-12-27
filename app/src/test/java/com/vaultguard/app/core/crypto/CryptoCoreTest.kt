@@ -237,6 +237,20 @@ class CryptoCoreTest {
         assertEquals(item.id, roundTrip.ownerItemId)
     }
 
+    @Test
+    fun otpTypeHiddenFromNewEntriesButLegacyStillDecodes() {
+        val selectable = com.vaultguard.app.core.model.ItemType.SELECTABLE
+        assertFalse(com.vaultguard.app.core.model.ItemType.OTP in selectable)
+        assertTrue(com.vaultguard.app.core.model.ItemType.PASSWORD in selectable)
+        assertTrue(com.vaultguard.app.core.model.ItemType.CARD in selectable)
+        assertTrue(com.vaultguard.app.core.model.ItemType.IDENTITY in selectable)
+        assertTrue(com.vaultguard.app.core.model.ItemType.CUSTOM in selectable)
+        val legacyOtp = """{"id":"o1","type":"OTP","title":"旧动态口令","otpIssuer":"GitHub","otpSecret":"JBSWY3DPEHPK3PXP"}"""
+        val item = VaultFile.JsonCodec.decodeFromString<VaultItem>(legacyOtp)
+        assertEquals(com.vaultguard.app.core.model.ItemType.OTP, item.type)
+        assertEquals("JBSWY3DPEHPK3PXP", item.otpSecret)
+    }
+
     // ---------------- 视频分块加密（SYV1） ----------------
 
     private fun tempVideoFile(): File = File.createTempFile("siyu-video-test", ".enc")
