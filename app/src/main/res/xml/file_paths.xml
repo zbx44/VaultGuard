@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="exports" path="exports/" />
+    <!-- 条目图片备注「拍照」的临时输出目录，保存后立即删除明文临时文件 -->
+    <cache-path name="note_camera" path="note-camera/" />
 </paths>

@@ -12,6 +12,7 @@ import com.vaultguard.app.core.crypto.VideoCrypto
 import com.vaultguard.app.core.crypto.fromBase64
 import com.vaultguard.app.core.crypto.toBase64
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.media.VideoDataSource
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaIndex
@@ -45,6 +46,14 @@ data class MediaAddOutcome(
     val added: Int,
     val failed: Int,
     val uris: List<Uri>
+)
+
+/** 保存条目及其图片备注的结果 */
+data class NoteSaveOutcome(
+    val item: VaultItem,
+    val added: Int,
+    val failed: Int,
+    val removed: Int
 )
 
 /** 批量加密视频的结果；区分 MediaStore 与文件选择器来源，便于各自走对应的删除流程 */
@@ -139,8 +148,85 @@ class VaultRepository(
 
     suspend fun deleteItem(id: String) {
         val active = requireSession()
+        val item = active.find(id)
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries
+        val removedIds = (entries.filter { it.ownerItemId == id }.map { it.id } + item?.noteImageIds.orEmpty()).distinct()
         active.remove(id)
-        persist()
+        persistAll(entries.filterNot { it.ownerItemId == id })
+        removedIds.forEach { mediaStore.delete(it) }
+    }
+
+    /**
+     * 保存条目并同步处理图片备注：
+     * 新选图片重新编码（剥离 EXIF、长边压缩）→ 用 VMK 逐张加密 → 写入媒体目录；
+     * 被移除的备注图片与条目字段在同一次密文落盘中一起更新，最后再删密文文件。
+     */
+    suspend fun saveItemWithNoteImages(
+        context: Context,
+        item: VaultItem,
+        newUris: List<Uri>,
+        removedIds: List<String>,
+        onProgress: (index: Int, total: Int) -> Unit = { _, _ -> }
+    ): NoteSaveOutcome = withContext(Dispatchers.IO) {
+        val active = requireSession()
+        val existingItem = active.find(item.id)
+        val oldEntries = readMediaIndex(currentFile(), active.masterKey).entries
+        val oldIds = existingItem?.noteImageIds.orEmpty()
+        val removeSet = removedIds.toSet()
+        val added = mutableListOf<MediaEntry>()
+        var failed = 0
+
+        newUris.forEachIndexed { index, uri ->
+            onProgress(index, newUris.size)
+            val fallbackName = if (MediaAlbumService.isMediaStoreUri(uri)) {
+                MediaAlbumService.displayName(context, uri)
+            } else null
+            val prepared = NoteImageProcessor.prepare(context, uri, fallbackName)
+            if (prepared == null) {
+                failed++
+                return@forEachIndexed
+            }
+            val imageId = UUID.randomUUID().toString()
+            val sealed = try {
+                MediaCrypto.sealNote(active.masterKey, item.id, imageId, prepared.bytes)
+            } finally {
+                prepared.bytes.wipe()
+            }
+            runCatching { mediaStore.write(imageId, sealed) }
+                .onSuccess {
+                    added.add(
+                        MediaEntry(
+                            id = imageId,
+                            name = prepared.name,
+                            mime = prepared.mime,
+                            size = sealed.size.toLong(),
+                            addedAt = System.currentTimeMillis(),
+                            kind = MediaKind.IMAGE,
+                            ownerItemId = item.id
+                        )
+                    )
+                }
+                .onFailure { failed++ }
+        }
+
+        val keepIds = oldIds.filterNot { it in removeSet }
+        val now = System.currentTimeMillis()
+        val saved = item.copy(
+            noteImageIds = keepIds + added.map { it.id },
+            createdAt = existingItem?.createdAt ?: item.createdAt,
+            updatedAt = now
+        )
+        active.upsert(saved)
+
+        val removedEntryIds = oldEntries
+            .filter { it.ownerItemId == item.id && (it.id in removeSet || it.id !in keepIds) }
+            .map { it.id }
+        val remainingEntries = oldEntries.filterNot {
+            it.ownerItemId == item.id && (it.id in removeSet || it.id !in keepIds)
+        } + added
+        persistAll(remainingEntries)
+        removedEntryIds.forEach { mediaStore.delete(it) }
+        NoteSaveOutcome(saved, added.size, failed, removedEntryIds.size)
     }
 
     suspend fun changeMasterPassword(oldPassword: CharArray, newPassword: CharArray): Boolean {
@@ -163,11 +249,57 @@ class VaultRepository(
             .entries.sortedByDescending { it.addedAt }
     }
 
-    /** 加密图片（不含视频） */
-    suspend fun mediaEntries(): List<MediaEntry> = allEntries().filter { !it.isVideo }
+    /** 加密相册里的图片（不含视频，也不含条目图片备注） */
+    suspend fun mediaEntries(): List<MediaEntry> = allEntries().filter { !it.isVideo && !it.isNoteImage }
 
     /** 加密视频 */
     suspend fun videoEntries(): List<MediaEntry> = allEntries().filter { it.isVideo }
+
+    /** 某条目绑定的图片备注，按 noteImageIds 顺序返回 */
+    suspend fun noteEntries(itemId: String): List<MediaEntry> {
+        val byId = readMediaIndex(currentFile(), requireSession().masterKey).entries
+            .filter { it.ownerItemId == itemId }
+            .associateBy { it.id }
+        val ordered = findItem(itemId)?.noteImageIds.orEmpty().mapNotNull { byId[it] }
+        return (ordered + byId.values.filter { it.id !in ordered.map { e -> e.id } }).distinctBy { it.id }
+    }
+
+    /** 所有条目的图片备注映射（仅非空条目），供详情页与图片备注浏览使用 */
+    suspend fun allNoteEntries(): Map<String, List<MediaEntry>> {
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries
+            .filter { it.isNoteImage }
+            .groupBy { it.ownerItemId!! }
+        return items().associate { item ->
+            val byId = entries[item.id].orEmpty().associateBy { it.id }
+            val ordered = item.noteImageIds.mapNotNull { byId[it] }
+            val extra = entries[item.id].orEmpty().filter { it.id !in ordered.map { e -> e.id } }
+            item.id to (ordered + extra).distinctBy { it.id }
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    suspend fun readNoteImageBytes(itemId: String, imageId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val active = requireSession()
+        val owned = readMediaIndex(currentFile(), active.masterKey).entries
+            .any { it.id == imageId && it.ownerItemId == itemId }
+        if (!owned) return@withContext null
+        val sealed = mediaStore.read(imageId) ?: return@withContext null
+        MediaCrypto.openNote(active.masterKey, itemId, imageId, sealed)
+    }
+
+    suspend fun deleteNoteImage(itemId: String, imageId: String) {
+        val active = requireSession()
+        val item = active.find(itemId) ?: return
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries
+        if (entries.none { it.id == imageId && it.ownerItemId == itemId } && imageId !in item.noteImageIds) return
+        active.upsert(
+            item.copy(
+                noteImageIds = item.noteImageIds.filterNot { it == imageId },
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        persistAll(entries.filterNot { it.id == imageId && it.ownerItemId == itemId })
+        mediaStore.delete(imageId)
+    }
 
     private var indexCache: MediaIndex? = null
 
@@ -177,13 +309,21 @@ class VaultRepository(
         return MediaCrypto.openIndex(vmk, blob).also { indexCache = it }
     }
 
-    private suspend fun saveMediaIndex(entries: List<MediaEntry>) = withContext(Dispatchers.IO) {
+    private suspend fun saveMediaIndex(entries: List<MediaEntry>) = persistAll(entries)
+
+    /** 一次性落盘条目密文与（可选的）媒体索引密文，避免两者分两次写导致不一致 */
+    private suspend fun persistAll(entries: List<MediaEntry>?) = withContext(Dispatchers.IO) {
         val active = requireSession()
-        val index = MediaIndex(entries)
-        val sealed = MediaCrypto.sealIndex(active.masterKey, index)
-        val updated = currentFile().copy(sealedMediaIndex = sealed, updatedAt = System.currentTimeMillis())
+        val base = currentFile()
+        val index = entries?.let { MediaIndex(it) }
+        val sealedIndex = index?.let { MediaCrypto.sealIndex(active.masterKey, it) } ?: base.sealedMediaIndex
+        val updated = base.copy(
+            items = crypto.sealAll(active.items, active.masterKey),
+            sealedMediaIndex = sealedIndex,
+            updatedAt = System.currentTimeMillis()
+        )
         cachedFile = updated
-        indexCache = index
+        if (index != null) indexCache = index
         store.write(updated)
     }
 
@@ -345,7 +485,8 @@ class VaultRepository(
         val file = store.read() ?: error("保险箱文件不存在")
         val vmk = requireSession().masterKey
         val entries = readMediaIndex(file, vmk).entries
-        if (entries.none { it.isVideo }) {
+        val mediaBytes = entries.sumOf { it.size }
+        if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT) {
             val archives = entries.mapNotNull { entry ->
                 mediaStore.read(entry.id)?.let { SealedMediaArchive(entry.id, it.toBase64()) }
             }
@@ -431,15 +572,7 @@ class VaultRepository(
     private fun requireSession(): VaultSession =
         session?.takeUnless { it.isLocked } ?: error("保险箱已锁定")
 
-    private suspend fun persist() {
-        val active = requireSession()
-        val updated = currentFile().copy(
-            items = crypto.sealAll(active.items, active.masterKey),
-            updatedAt = System.currentTimeMillis()
-        )
-        cachedFile = updated
-        store.write(updated)
-    }
+    private suspend fun persist() = persistAll(null)
 
     fun lock() {
         session?.lock()
@@ -451,5 +584,8 @@ class VaultRepository(
     companion object {
         /** 空间检查的安全余量：至少留出 32 MiB */
         private const val SPACE_SAFETY_MARGIN = 32L * 1024 * 1024
+
+        /** 无视频但图片（含备注图）总量超过 8 MiB 时也改用 ZIP 容器，避免旧单 JSON 的 base64 过大 */
+        private const val BACKUP_JSON_MEDIA_LIMIT = 8L * 1024 * 1024
     }
 }

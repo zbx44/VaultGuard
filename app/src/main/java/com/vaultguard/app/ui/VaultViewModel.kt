@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import androidx.media3.datasource.DataSource
 import com.vaultguard.app.VaultApplication
 import com.vaultguard.app.core.crypto.wipe
@@ -41,6 +42,8 @@ data class VaultUiState(
     val items: List<VaultItem> = emptyList(),
     val mediaEntries: List<MediaEntry> = emptyList(),
     val videoEntries: List<MediaEntry> = emptyList(),
+    /** 条目 ID → 绑定的图片备注，供详情页与备注查看器使用 */
+    val noteEntries: Map<String, List<MediaEntry>> = emptyMap(),
     val busy: Boolean = false,
     /** 视频流式加密时的进度文字；非 null 表示正在执行耗时导入 */
     val progressText: String? = null,
@@ -75,6 +78,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     items = repository.items(),
                     mediaEntries = runCatching { repository.mediaEntries() }.getOrDefault(emptyList()),
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
+                    noteEntries = runCatching { repository.allNoteEntries() }.getOrDefault(emptyMap()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds
                 )
@@ -134,19 +138,56 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveItem(item: VaultItem, onDone: () -> Unit) {
+    fun saveItem(
+        context: Context,
+        item: VaultItem,
+        newUris: List<Uri>,
+        removedIds: List<String>,
+        tempFiles: List<File>,
+        onDone: () -> Unit
+    ) {
         viewModelScope.launch {
-            if (repository.findItem(item.id) == null) repository.addItem(item)
-            else repository.updateItem(item)
-            refresh()
-            onDone()
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    progressText = if (newUris.isNotEmpty()) "正在加密图片备注…" else null
+                )
+            }
+            val outcome = runCatching {
+                repository.saveItemWithNoteImages(context, item, newUris, removedIds) { index, total ->
+                    _uiState.update {
+                        it.copy(progressText = "正在加密图片备注 ${index + 1}/$total…")
+                    }
+                }
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            clearImageCache()
+            outcome.fold(
+                onSuccess = { result ->
+                    tempFiles.forEach { file -> runCatching { file.delete() } }
+                    refresh()
+                    when {
+                        result.failed > 0 -> showToast("已保存条目，${result.failed} 张图片处理失败")
+                        result.added > 0 -> showToast("已保存，新增 ${result.added} 张图片备注")
+                        result.removed > 0 -> showToast("已保存，删除 ${result.removed} 张图片备注")
+                        else -> Unit
+                    }
+                    onDone()
+                },
+                onFailure = { error ->
+                    refresh()
+                    showToast("保存失败：${error.message ?: "未知错误"}")
+                }
+            )
         }
     }
 
     fun deleteItem(id: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            repository.deleteItem(id)
-            showToast("已删除")
+            runCatching { repository.deleteItem(id) }
+                .onSuccess { showToast("已删除条目及其图片备注") }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
+            clearImageCache()
             refresh()
             onDone()
         }
@@ -248,10 +289,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 解密单张图片为 Bitmap；缩略图做采样并按 ID 缓存，锁定后清空 */
     suspend fun loadImage(id: String, thumbnail: Boolean): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (thumbnail) {
-            thumbnailCache[id]?.let { return@withContext it }
-        }
+        if (thumbnail) thumbnailCache[id]?.let { return@withContext it }
         val bytes = runCatching { repository.readMediaBytes(id) }.getOrNull() ?: return@withContext null
+        decodeImage(bytes, thumbnail)?.also { if (thumbnail) thumbnailCache[id] = it }
+    }
+
+    /** 解密条目图片备注；AAD 绑定条目 ID，缩略图与全尺寸共用缓存（锁定后清空） */
+    suspend fun loadNoteImage(itemId: String, imageId: String, thumbnail: Boolean): ImageBitmap? =
+        withContext(Dispatchers.IO) {
+            val key = "note:$imageId"
+            if (thumbnail) thumbnailCache[key]?.let { return@withContext it }
+            val bytes = runCatching { repository.readNoteImageBytes(itemId, imageId) }.getOrNull()
+                ?: return@withContext null
+            decodeImage(bytes, thumbnail)?.also { if (thumbnail) thumbnailCache[key] = it }
+        }
+
+    private fun decodeImage(bytes: ByteArray, thumbnail: Boolean): ImageBitmap? {
         val bitmap = try {
             if (thumbnail) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -269,9 +322,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             bytes.wipe()
         }
-        val image = bitmap?.asImageBitmap()
-        if (thumbnail && image != null) thumbnailCache[id] = image
-        image
+        return bitmap?.asImageBitmap()
     }
 
     fun pickAndEncryptImages(
@@ -354,6 +405,42 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repository.deleteMedia(id) }
             thumbnailCache.remove(id)
             showToast("已删除加密图片")
+            refresh()
+            onDone()
+        }
+    }
+
+    fun downloadNoteImage(context: Context, itemId: String, entry: MediaEntry) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val result = try {
+                val bytes = repository.readNoteImageBytes(itemId, entry.id) ?: error("找不到这张备注图片")
+                try {
+                    MediaAlbumService.saveImageToGallery(context, entry.name, entry.mime, bytes)
+                } finally {
+                    bytes.wipe()
+                }
+            } catch (t: Throwable) {
+                GallerySaveResult.Failure(t.message ?: "读取图片失败")
+            }
+            _uiState.update { it.copy(busy = false) }
+            when (result) {
+                is GallerySaveResult.Success ->
+                    showToast("已保存到系统相册：Pictures/私语/${result.name}")
+                GallerySaveResult.PermissionRequired ->
+                    showToast("未授予存储权限，无法保存到系统相册")
+                is GallerySaveResult.Failure ->
+                    showToast("保存失败：${result.message}")
+            }
+        }
+    }
+
+    fun deleteNoteImage(itemId: String, imageId: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            runCatching { repository.deleteNoteImage(itemId, imageId) }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
+            thumbnailCache.remove("note:$imageId")
             refresh()
             onDone()
         }

@@ -60,6 +60,7 @@ import com.vaultguard.app.ui.home.HomeScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
+import com.vaultguard.app.ui.media.NoteViewerScreen
 import com.vaultguard.app.ui.media.VideoGalleryScreen
 import com.vaultguard.app.ui.media.VideoPickerScreen
 import com.vaultguard.app.ui.media.VideoPlayerScreen
@@ -81,6 +82,7 @@ private sealed interface Route {
     data object PickVideo : Route
     data class VideoPlayer(val id: String) : Route
     data class Detail(val id: String) : Route
+    data class NoteViewer(val itemId: String, val index: Int) : Route
     data class Editor(val id: String?) : Route
     data object Settings : Route
 }
@@ -91,6 +93,7 @@ private fun Route.parent(): Route? = when (this) {
     Route.PickAlbum -> Route.Media
     is Route.MediaViewer -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
+    is Route.NoteViewer -> Route.Detail(itemId)
     is Route.Detail, is Route.Editor -> Route.List
 }
 
@@ -105,6 +108,7 @@ private fun Route.title(): String = when (this) {
     Route.PickVideo -> "选择视频"
     is Route.VideoPlayer -> "播放视频"
     is Route.Detail -> "条目详情"
+    is Route.NoteViewer -> "查看备注图片"
     is Route.Editor -> "编辑条目"
     Route.Settings -> "设置"
 }
@@ -116,6 +120,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     var route by remember { mutableStateOf<Route>(if (state.unlocked) Route.Home else Route.Unlock) }
     var verticalPager by remember { mutableStateOf(false) }
     var pendingMediaDelete by remember { mutableStateOf<MediaEntry?>(null) }
+    var pendingNoteDelete by remember { mutableStateOf<Pair<String, MediaEntry>?>(null) }
     var deleteIsVideo by remember { mutableStateOf(false) }
     var playerFullscreen by remember { mutableStateOf(false) }
 
@@ -149,12 +154,19 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
 
     // Android 9 保存到公共相册需要写权限；Android 10+ 走 MediaStore 无需申请
     var pendingDownload by remember { mutableStateOf<MediaEntry?>(null) }
+    var pendingDownloadNoteItemId by remember { mutableStateOf<String?>(null) }
     val writePermissionLauncher: ActivityResultLauncher<String> =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val target = pendingDownload
+            val noteItemId = pendingDownloadNoteItemId
             pendingDownload = null
+            pendingDownloadNoteItemId = null
             if (granted && target != null) {
-                viewModel.downloadMediaImage(activity, target)
+                if (noteItemId != null) {
+                    viewModel.downloadNoteImage(activity, noteItemId, target)
+                } else {
+                    viewModel.downloadMediaImage(activity, target)
+                }
             } else if (!granted) {
                 viewModel.showToast("未授予存储权限，无法保存到系统相册")
             }
@@ -250,6 +262,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 currentRoute is Route.Detail && state.items.none { it.id == currentRoute.id } -> Route.List
                 currentRoute is Route.MediaViewer && state.mediaEntries.isEmpty() -> Route.Media
                 currentRoute is Route.VideoPlayer && state.videoEntries.none { it.id == currentRoute.id } -> Route.Video
+                currentRoute is Route.NoteViewer && state.noteEntries[currentRoute.itemId].isNullOrEmpty() ->
+                    Route.Detail(currentRoute.itemId)
                 else -> currentRoute
             }
             when (current) {
@@ -343,6 +357,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             viewModel.downloadMediaImage(activity, entry)
                         } else {
                             pendingDownload = entry
+                            pendingDownloadNoteItemId = null
                             writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         }
                     },
@@ -355,6 +370,11 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     val item: VaultItem = state.items.first { it.id == current.id }
                     ItemDetailScreen(
                         item = item,
+                        noteEntries = state.noteEntries[item.id].orEmpty(),
+                        loadNoteImage = { imageId, thumbnail ->
+                            viewModel.loadNoteImage(item.id, imageId, thumbnail)
+                        },
+                        onOpenNoteImage = { index -> route = Route.NoteViewer(item.id, index) },
                         onCopy = { text, label -> viewModel.copyToClipboard(activity, text, label) },
                         onEdit = { route = Route.Editor(item.id) },
                         onDelete = {
@@ -363,11 +383,41 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     )
                 }
 
+                is Route.NoteViewer -> {
+                    val notes = state.noteEntries[current.itemId].orEmpty()
+                    NoteViewerScreen(
+                        entries = notes,
+                        initialIndex = current.index,
+                        busy = state.busy,
+                        loadImage = { imageId ->
+                            viewModel.loadNoteImage(current.itemId, imageId, thumbnail = false)
+                        },
+                        onDownload = { entry ->
+                            if (MediaAlbumService.hasGalleryWritePermission(activity)) {
+                                viewModel.downloadNoteImage(activity, current.itemId, entry)
+                            } else {
+                                pendingDownload = entry
+                                pendingDownloadNoteItemId = current.itemId
+                                writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            }
+                        },
+                        onDelete = { entry -> pendingNoteDelete = current.itemId to entry }
+                    )
+                }
+
                 is Route.Editor -> {
                     val initial = state.items.firstOrNull { it.id == current.id }
                     ItemEditorScreen(
                         initial = initial,
-                        onSave = { item -> viewModel.saveItem(item) { route = Route.List } },
+                        loadNoteImage = { itemId, imageId, thumbnail ->
+                            viewModel.loadNoteImage(itemId, imageId, thumbnail)
+                        },
+                        onMessage = { viewModel.showToast(it) },
+                        onSave = { item, newUris, removedIds, tempFiles ->
+                            viewModel.saveItem(activity, item, newUris, removedIds, tempFiles) {
+                                route = Route.List
+                            }
+                        },
                         onCancel = { route = Route.List }
                     )
                 }
@@ -415,6 +465,20 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 }
             }
         }
+    }
+
+    pendingNoteDelete?.let { (itemId, entry) ->
+        ConfirmDialog(
+            title = "删除这张图片备注？",
+            message = "删除后该图片密文会从条目中移除，无法恢复。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                pendingNoteDelete = null
+                viewModel.deleteNoteImage(itemId, entry.id) {}
+            },
+            onDismiss = { pendingNoteDelete = null }
+        )
     }
 
     pendingMediaDelete?.let { entry ->

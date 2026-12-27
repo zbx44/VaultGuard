@@ -190,6 +190,53 @@ class CryptoCoreTest {
         assertEquals(30, item.otpPeriod)
     }
 
+    @Test
+    fun noteImageAadBindsItemAndImage() {
+        val vmk = AesGcmCipher.randomBytes(32)
+        val itemA = UUID.randomUUID().toString()
+        val itemB = UUID.randomUUID().toString()
+        val imageId = UUID.randomUUID().toString()
+        val plain = ByteArray(4096) { (it % 251).toByte() }
+        val sealed = MediaCrypto.sealNote(vmk, itemA, imageId, plain)
+        assertArrayEquals(plain, MediaCrypto.openNote(vmk, itemA, imageId, sealed))
+        // 换到另一条目、换图片 ID、或当作加密相册图片打开，均必须认证失败
+        for (attempt in listOf<() -> Unit>(
+            { MediaCrypto.openNote(vmk, itemB, imageId, sealed) },
+            { MediaCrypto.openNote(vmk, itemA, UUID.randomUUID().toString(), sealed) },
+            { MediaCrypto.open(vmk, imageId, sealed) }
+        )) {
+            try {
+                attempt()
+                fail("AAD mismatch must be rejected")
+            } catch (_: AEADBadTagException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun noteImageFieldsDefaultForLegacyData() {
+        val legacyItem = """{"id":"abc","type":"CARD","title":"银行卡","bankName":"某银行"}"""
+        val item = VaultFile.JsonCodec.decodeFromString<VaultItem>(legacyItem)
+        assertTrue(item.noteImageIds.isEmpty())
+
+        val legacyEntry = """{"id":"m1","name":"a.jpg","mime":"image/jpeg"}"""
+        val entry = VaultFile.JsonCodec.decodeFromString<MediaEntry>(legacyEntry)
+        assertEquals(null, entry.ownerItemId)
+        assertFalse(entry.isNoteImage)
+
+        val note = MediaEntry(
+            id = "n1", name = "card.jpg", mime = "image/jpeg",
+            ownerItemId = item.id
+        )
+        val roundTrip = VaultFile.JsonCodec.decodeFromString<MediaEntry>(
+            VaultFile.JsonCodec.encodeToString(MediaEntry.serializer(), note)
+        )
+        assertEquals(note, roundTrip)
+        assertTrue(roundTrip.isNoteImage)
+        assertEquals(item.id, roundTrip.ownerItemId)
+    }
+
     // ---------------- 视频分块加密（SYV1） ----------------
 
     private fun tempVideoFile(): File = File.createTempFile("siyu-video-test", ".enc")

@@ -65,7 +65,9 @@ import com.vaultguard.app.ui.common.AppButton
 @Composable
 fun AlbumPickerScreen(
     onConfirm: (List<Uri>) -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    confirmLabel: String = "加密所选图片",
+    hintText: String = "照片仅在本机处理：勾选后先加密存入私语，再请求系统删除相册原图。"
 ) {
     val context = LocalContext.current
     val permission = remember { MediaAlbumService.requiredReadPermission() }
@@ -127,7 +129,7 @@ fun AlbumPickerScreen(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "照片仅在本机处理：勾选后先加密存入私语，再请求系统删除相册原图。",
+                text = hintText,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -244,7 +246,7 @@ fun AlbumPickerScreen(
                         )
                     }
                     AppButton(
-                        text = "加密所选图片（${selected.size} 张）",
+                        text = "$confirmLabel（${selected.size} 张）",
                         onClick = {
                             val chosen = images.filter { it.id in selected }.map { it.uri }
                             if (chosen.isNotEmpty()) onConfirm(chosen)

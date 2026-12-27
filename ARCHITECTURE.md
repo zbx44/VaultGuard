@@ -23,7 +23,7 @@
 | 序列化 | `kotlinx.serialization-json` 1.7.3 |
 | 视频播放 | Media3 ExoPlayer + Media3 UI 1.5.0（自定义解密 `DataSource`） |
 | 异步 | Kotlin Coroutines 1.9.0 |
-| 测试 | JUnit4 + `kotlinx-coroutines-test`（JVM 单元测试 17 个） |
+| 测试 | JUnit4 + `kotlinx-coroutines-test`（JVM 单元测试 20 个） |
 | 包名 / 应用名 | `com.vaultguard.app` / 私语 |
 
 ---
@@ -94,7 +94,7 @@ VaultGuard/
         │           │   ├── VideoScreens.kt          # 加密视频网格 / 视频选择页（夸克筛选、SAF 兜底）
         │           │   └── VideoPlayerScreen.kt     # ExoPlayer 播放页（全屏横屏、后台暂停）
         │           └── settings/SettingsScreen.kt   # 设置：自动锁定、剪贴板、改主密码、导出导入
-        └── test/java/com/vaultguard/app/core/crypto/CryptoCoreTest.kt   # 17 个 JVM 单测
+        └── test/java/com/vaultguard/app/core/crypto/CryptoCoreTest.kt   # 20 个 JVM 单测
 ```
 
 ---
@@ -159,7 +159,7 @@ VMK ──AES-256-GCM(每条 12B 独立随机 IV + AAD="vaultguard:item:v1:<id>"
 | 视频分块 | `vaultguard:video-chunk:v1:<id>:<saltHex>:<chunkIndex>:<chunkSize>` |
 | 视频头元数据 | `vaultguard:video-header:v1:<id>:<saltHex>` |
 
-GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；任何 AAD 不匹配（例如把 A 条目的密文挪到 B 条目、把缩略图当主文件、互换视频块）都会被拒绝。
+GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；任何 AAD 不匹配（例如把 A 条目的密文挪到 B 条目、把缩略图当主文件、互换视频块、把某条目的图片备注挪到另一条目）都会被拒绝。条目图片备注使用独立命名空间 `vaultguard:note:v1:<itemId>:<imageId>`（`MediaCrypto.sealNote/openNote`）。
 
 ### 4.2 失败退避与锁定
 
@@ -178,7 +178,7 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 ### 4.4 媒体加密
 
 - **图片**：`MediaCrypto.seal(vmk, id, bytes)` → 文件布局 `[12B IV][密文 + 16B GCM Tag]`，写 `filesDir/vault/media/<uuid>.enc`；整张图片按字节加密，当前实现一次读入内存（单张）。
-- **媒体索引**：`MediaIndex{entries[]}` 整体 JSON 由 VMK + `AAD_MEDIA_INDEX` 加密后放入 `VaultFile.sealedMediaIndex`；`MediaEntry` 含 `id/name/mime/size/addedAt/kind/durationMs/width/height`，旧条目缺省 `kind=image`。
+- **媒体索引**：`MediaIndex{entries[]}` 整体 JSON 由 VMK + `AAD_MEDIA_INDEX` 加密后放入 `VaultFile.sealedMediaIndex`；`MediaEntry` 含 `id/name/mime/size/addedAt/kind/durationMs/width/height/ownerItemId`，旧条目缺省 `kind=image`、`ownerItemId=null`。`ownerItemId` 非空表示条目图片备注（不进入加密相册列表），`VaultItem.noteImageIds` 保存该条目备注图的展示顺序；备注图片密文与相册图片共用 `filesDir/vault/media/<uuid>.enc`，但 AAD 使用 `note:<itemId>:<imageId>` 命名空间，跨条目/跨图片 ID 打开均认证失败；备份 ZIP/单 JSON 同时包含备注图，无视频但全部媒体密文 > 8 MiB 也改用 ZIP。
 - **视频（SYV1 分块格式）**：`VideoCrypto` 按 1 MiB 分块（16 KiB–8 MiB 可配）流式加密；每块独立随机 IV，AAD 绑定 videoId + 文件 salt + 块序号 + chunkSize；块数/明文总长写入 44B 加密头；读取时校验 magic/version/块大小/块数/文件长度（防篡改、重排、截断、追加、跨文件拼接）。支持按明文偏移随机读（块级缓存 1 块），供播放器 seek。
 - **缩略图**：视频首帧缩放后 JPEG(72) → `MediaCrypto.sealThumb`（AAD 带 `thumb:` 前缀）写 `<uuid>.thumb.enc`。
 
@@ -458,6 +458,42 @@ sequenceDiagram
 
 ---
 
+### 8.8 条目图片备注（v1.6.0）
+
+```mermaid
+sequenceDiagram
+    actor U as 用户
+    participant E as ItemEditorScreen
+    participant P as AlbumPickerDialog
+    participant VM as VaultViewModel
+    participant R as VaultRepository
+    participant N as NoteImageProcessor
+    participant M as EncryptedMediaStore
+    participant V as VaultStore
+    U->>E: 点「从相册添加」（Dialog 内 AlbumPickerScreen 多选）或「拍照」（TakePicture → cache/note-camera）
+    E->>E: stagedUris 暂存；编辑页显示本地缩略图与已有备注缩略图（可标记移除）
+    U->>E: 点「保存」
+    E->>VM: saveItem(item, newUris, removedIds, tempFiles)
+    VM->>R: saveItemWithNoteImages(...)
+    loop 每张新图
+        R->>N: prepare(uri)：采样解码 → EXIF 旋正 → 长边≤2048 JPEG88（剥离 EXIF）
+        R->>R: MediaCrypto.sealNote(VMK, itemId, imageId, bytes)（AAD 绑定条目+图片）
+        R->>M: write(imageId, sealed)
+    end
+    R->>R: active.upsert(item.copy(noteImageIds = keep + added))
+    R->>V: persistAll(remainingEntries)：一次性写入条目密文 + 媒体索引密文
+    R->>M: 删除被移除/级联的密文文件
+    VM->>VM: 删除拍照临时明文文件、清缓存、refresh（mediaEntries 排除备注图，noteEntries 重建）
+    VM-->>E: onDone → 返回列表；失败则留在编辑页并提示
+```
+
+- 编辑器（`ItemEditorScreen`）新增 `loadNoteImage / onMessage / onSave(item, newUris, removedIds, tempFiles)` 参数与「图片备注」区；相册多选复用 `AlbumPickerScreen(confirmLabel, hintText)` 嵌入全屏 `Dialog`；拍照用 `ActivityResultContracts.TakePicture` + 现有 `FileProvider`（`xml/file_paths.xml` 新增 `note-camera/`），不申请 `CAMERA` 权限。
+- 详情页（`ItemDetailScreen`）新增 `noteEntries/loadNoteImage/onOpenNoteImage`，三列网格缩略图；`Route.NoteViewer(itemId, index)` → `NoteViewerScreen`（复用 `MediaZoomPage` 缩放，支持下载到相册与删除确认）；删除条目/删除单图的确认框会提示关联备注图一并删除。
+- 仓库新增：`NoteSaveOutcome`、`saveItemWithNoteImages`、`noteEntries`、`allNoteEntries`、`readNoteImageBytes`、`deleteNoteImage`；`deleteItem` 级联删除 `ownerItemId == id` 与 `noteImageIds` 的密文；`mediaEntries()` 只返回 `ownerItemId == null` 的相册图片；`persistAll(entries?)` 把条目密文与媒体索引密文一次落盘。`NoteImageProcessor` 负责压缩/旋正/剥离 EXIF（明文只在内存，完成后 `wipe`）。
+- `VaultViewModel`：`VaultUiState.noteEntries` 映射；`saveItem(context, item, newUris, removedIds, tempFiles, onDone)` 带进度遮罩（`progressText = 正在加密图片备注 i/n`），成功才删拍照临时文件；新增 `loadNoteImage`（缩略图缓存 key=`note:<id>`）、`downloadNoteImage`、`deleteNoteImage`。
+
+---
+
 ## 9. 构建、签名与发布
 
 ### 9.1 工具链与命令
@@ -466,7 +502,7 @@ sequenceDiagram
 - 常用命令（在 `VaultGuard/` 下）：
 
 ```bash
-./gradlew testDebugUnitTest     # JVM 单测（17 个）
+./gradlew testDebugUnitTest     # JVM 单测（20 个）
 ./gradlew assembleDebug         # 调试包 → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease       # 正式包（R8+资源收缩+签名）→ app/build/outputs/apk/release/app-release.apk
 ```
@@ -521,6 +557,7 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 9. 视频分块往返、跨块顺序读、随机偏移读、ID/密钥绑定。
 10. 视频密文篡改、块重排、截断、头部 salt 篡改、尾部追加均被拒绝。
 11. 空视频（仅头）与缩略图 AAD 绑定。
+12. 条目图片备注 AAD 绑定条目 ID 与图片 ID（换条目/换图片/按相册 AAD 打开均失败）；旧 `VaultItem`/`MediaEntry` 缺省 `noteImageIds`/`ownerItemId` 兼容。
 
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 

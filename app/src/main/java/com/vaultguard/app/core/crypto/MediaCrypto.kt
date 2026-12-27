@@ -13,7 +13,20 @@ import javax.crypto.spec.SecretKeySpec
  * 密文二进制布局：[12 字节 IV][密文 + 16 字节 GCM 认证标签]。
  */
 object MediaCrypto {
-    fun seal(vmk: ByteArray, id: String, plaintext: ByteArray): ByteArray {
+    fun seal(vmk: ByteArray, id: String, plaintext: ByteArray): ByteArray =
+        sealWithAad(vmk, CryptoConstants.mediaAad(id), plaintext)
+
+    fun open(vmk: ByteArray, id: String, sealed: ByteArray): ByteArray =
+        openWithAad(vmk, CryptoConstants.mediaAad(id), sealed)
+
+    /** 条目图片备注：AAD 绑定条目 ID 与图片 ID */
+    fun sealNote(vmk: ByteArray, itemId: String, imageId: String, plaintext: ByteArray): ByteArray =
+        sealWithAad(vmk, CryptoConstants.noteAad(itemId, imageId), plaintext)
+
+    fun openNote(vmk: ByteArray, itemId: String, imageId: String, sealed: ByteArray): ByteArray =
+        openWithAad(vmk, CryptoConstants.noteAad(itemId, imageId), sealed)
+
+    private fun sealWithAad(vmk: ByteArray, aad: ByteArray, plaintext: ByteArray): ByteArray {
         require(vmk.size == CryptoConstants.MASTER_KEY_BYTES) { "Invalid AES-256 key length" }
         val iv = AesGcmCipher.randomBytes(CryptoConstants.IV_BYTES)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -22,11 +35,11 @@ object MediaCrypto {
             SecretKeySpec(vmk, "AES"),
             GCMParameterSpec(CryptoConstants.GCM_TAG_BITS, iv)
         )
-        cipher.updateAAD(CryptoConstants.mediaAad(id))
+        cipher.updateAAD(aad)
         return iv + cipher.doFinal(plaintext)
     }
 
-    fun open(vmk: ByteArray, id: String, sealed: ByteArray): ByteArray {
+    private fun openWithAad(vmk: ByteArray, aad: ByteArray, sealed: ByteArray): ByteArray {
         require(vmk.size == CryptoConstants.MASTER_KEY_BYTES) { "Invalid AES-256 key length" }
         require(sealed.size > CryptoConstants.IV_BYTES + 16) { "Invalid encrypted media payload" }
         val iv = sealed.copyOfRange(0, CryptoConstants.IV_BYTES)
@@ -37,7 +50,7 @@ object MediaCrypto {
             SecretKeySpec(vmk, "AES"),
             GCMParameterSpec(CryptoConstants.GCM_TAG_BITS, iv)
         )
-        cipher.updateAAD(CryptoConstants.mediaAad(id))
+        cipher.updateAAD(aad)
         return cipher.doFinal(body)
     }
 

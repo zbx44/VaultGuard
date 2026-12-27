@@ -17,6 +17,9 @@ object CryptoConstants {
     const val AAD_MEDIA_INDEX = "vaultguard:media-index:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
+    /** 条目图片备注：AAD 同时绑定条目 ID 与图片 ID，防止密文被挪到其他条目 */
+    fun noteAad(itemId: String, imageId: String): ByteArray =
+        "vaultguard:note:v1:$itemId:$imageId".toByteArray(Charsets.UTF_8)
 
     /** 连续失败后的退避阶梯（毫秒）：30s → 2min → 10min → 30min */
     val LOCKOUT_STEPS_MS = longArrayOf(0L, 30_000L, 120_000L, 600_000L, 1_800_000L)

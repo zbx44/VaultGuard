@@ -1,5 +1,8 @@
 package com.vaultguard.app.ui.vault
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -22,11 +25,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -40,14 +46,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,7 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,9 +76,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.model.CustomField
 import com.vaultguard.app.core.model.FieldKind
 import com.vaultguard.app.core.model.ItemType
+import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.util.GeneratorOptions
 import com.vaultguard.app.core.util.PasswordTools
@@ -77,12 +95,18 @@ import com.vaultguard.app.ui.common.IconTile
 import com.vaultguard.app.ui.common.PillBadge
 import com.vaultguard.app.ui.common.SectionCard
 import com.vaultguard.app.ui.common.VaultTextField
+import com.vaultguard.app.ui.media.AlbumPickerScreen
 import kotlinx.coroutines.delay
+import java.io.File
+import java.util.UUID
 import kotlin.math.roundToInt
 
 @Composable
 fun ItemDetailScreen(
     item: VaultItem,
+    noteEntries: List<MediaEntry> = emptyList(),
+    loadNoteImage: suspend (String, Boolean) -> ImageBitmap? = { _, _ -> null },
+    onOpenNoteImage: (Int) -> Unit = {},
     onCopy: (String, String) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -183,6 +207,39 @@ fun ItemDetailScreen(
                 onCopy = { onCopy(field.value, field.label) }
             )
         }
+        SectionCard("图片备注（${noteEntries.size}）") {
+            if (noteEntries.isEmpty()) {
+                Text(
+                    text = "暂无图片备注。编辑条目时可以从相册多选或拍照添加，保存后自动加密。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                var flatIndex = 0
+                noteEntries.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { entry ->
+                            val index = flatIndex++
+                            NoteThumbnail(
+                                key = "detail:${entry.id}",
+                                load = { loadNoteImage(entry.id, true) },
+                                onClick = { onOpenNoteImage(index) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                Text(
+                    text = "点按缩略图可放大查看、下载到系统相册或删除。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppButton(
@@ -204,7 +261,11 @@ fun ItemDetailScreen(
     if (showDeleteConfirm) {
         ConfirmDialog(
             title = "删除该条目？",
-            message = "删除后密文会立即从保险箱文件中移除，无法恢复。",
+            message = if (noteEntries.isNotEmpty()) {
+                "删除后密文会立即从保险箱文件中移除，绑定的 ${noteEntries.size} 张图片备注也会一并删除，无法恢复。"
+            } else {
+                "删除后密文会立即从保险箱文件中移除，无法恢复。"
+            },
             confirmText = "删除",
             danger = true,
             onConfirm = { showDeleteConfirm = false; onDelete() },
@@ -350,12 +411,38 @@ private fun InfoCard(
 @Composable
 fun ItemEditorScreen(
     initial: VaultItem?,
-    onSave: (VaultItem) -> Unit,
+    loadNoteImage: suspend (String, String, Boolean) -> ImageBitmap?,
+    onMessage: (String) -> Unit,
+    onSave: (VaultItem, List<Uri>, List<String>, List<File>) -> Unit,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
     var item by remember(initial) { mutableStateOf(initial ?: VaultItem()) }
     var reveal by remember { mutableStateOf(false) }
     var generatorKey by remember { mutableStateOf<String?>(null) }
+    val initialNoteIds = remember(initial) { initial?.noteImageIds.orEmpty() }
+    val stagedUris = remember { mutableStateListOf<Uri>() }
+    val removedNoteIds = remember { mutableStateListOf<String>() }
+    val cameraFiles = remember { mutableStateMapOf<String, File>() }
+    var showAlbumPicker by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val uri = pendingCameraUri
+        if (ok && uri != null) {
+            stagedUris.add(uri)
+        } else if (uri != null) {
+            cameraFiles.remove(uri.toString())?.let { runCatching { it.delete() } }
+        }
+        pendingCameraUri = null
+    }
+    // 未保存就离开编辑页时清理拍照临时文件（相册 URI 无需处理）
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraFiles.values.forEach { runCatching { it.delete() } }
+        }
+    }
     // 注意：不能 remember(item.type) 缓存字段列表——否则输入后字段仍持有旧值，
     // 重组时会把输入框内容重置为空，表现为“无法输入”
     val fields = fieldsFor(item)
@@ -549,20 +636,138 @@ fun ItemEditorScreen(
             }
         }
 
+        SectionCard("图片备注") {
+            Text(
+                text = "每个条目可添加多张图片备注（如银行卡卡面、证件照片）。保存时加密写入，自动去除 EXIF 与定位信息，长边压缩到 2048。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val visibleExisting = initialNoteIds.filterNot { it in removedNoteIds }
+            if (visibleExisting.isNotEmpty() || stagedUris.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    visibleExisting.forEach { imageId ->
+                        NoteThumbnail(
+                            key = "edit:existing:$imageId",
+                            load = { loadNoteImage(item.id, imageId, true) },
+                            onRemove = { removedNoteIds.add(imageId) },
+                            modifier = Modifier.size(96.dp)
+                        )
+                    }
+                    stagedUris.forEachIndexed { index, uri ->
+                        NoteThumbnail(
+                            key = "edit:staged:$index:$uri",
+                            load = { NoteImageProcessor.loadLocalThumbnail(context, uri)?.asImageBitmap() },
+                            onRemove = {
+                                val removed = stagedUris.removeAt(index)
+                                cameraFiles.remove(removed.toString())?.let { runCatching { it.delete() } }
+                            },
+                            modifier = Modifier.size(96.dp)
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "尚未添加图片备注",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppOutlinedButton(
+                    text = "从相册添加",
+                    onClick = { showAlbumPicker = true },
+                    icon = Icons.Rounded.PhotoLibrary,
+                    modifier = Modifier.weight(1f)
+                )
+                AppOutlinedButton(
+                    text = "拍照",
+                    onClick = {
+                        val dir = File(context.cacheDir, "note-camera").apply { mkdirs() }
+                        val file = File(dir, "note-${UUID.randomUUID()}.jpg")
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file
+                        )
+                        cameraFiles[uri.toString()] = file
+                        pendingCameraUri = uri
+                        takePictureLauncher.launch(uri)
+                    },
+                    icon = Icons.Rounded.AddAPhoto,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppOutlinedButton(
                 text = "取消",
-                onClick = onCancel,
+                onClick = {
+                    cameraFiles.values.forEach { runCatching { it.delete() } }
+                    onCancel()
+                },
                 modifier = Modifier.weight(1f)
             )
             AppButton(
                 text = "保存",
-                onClick = { onSave(item.copy(title = item.title.ifBlank { "未命名条目" })) },
+                onClick = {
+                    onSave(
+                        item.copy(title = item.title.ifBlank { "未命名条目" }),
+                        stagedUris.toList(),
+                        removedNoteIds.toList(),
+                        cameraFiles.values.toList()
+                    )
+                },
                 enabled = item.title.isNotBlank(),
                 modifier = Modifier.weight(1f)
             )
         }
         Spacer(Modifier.height(8.dp))
+    }
+
+    if (showAlbumPicker) {
+        Dialog(
+            onDismissRequest = { showAlbumPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "选择备注图片",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { showAlbumPicker = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        AlbumPickerScreen(
+                            onConfirm = { uris ->
+                                stagedUris.addAll(uris)
+                                showAlbumPicker = false
+                            },
+                            onMessage = onMessage,
+                            confirmLabel = "添加所选图片",
+                            hintText = "所选照片将在保存条目时加密写入，不会删除相册原图。"
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

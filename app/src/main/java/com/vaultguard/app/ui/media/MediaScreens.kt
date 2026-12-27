@@ -386,6 +386,127 @@ fun MediaViewerScreen(
     }
 }
 
+/**
+ * 条目图片备注的全屏查看器：复用加密相册的缩放/翻页组件，
+ * 只保留「下载回相册」与「删除」操作（删除需外部确认框确认）。
+ */
+@Composable
+fun NoteViewerScreen(
+    entries: List<MediaEntry>,
+    initialIndex: Int,
+    busy: Boolean,
+    loadImage: suspend (String) -> ImageBitmap?,
+    onDownload: (MediaEntry) -> Unit,
+    onDelete: (MediaEntry) -> Unit
+) {
+    if (entries.isEmpty()) return
+    val start = initialIndex.coerceIn(0, entries.lastIndex)
+    val pagerState = rememberPagerState(initialPage = start) { entries.size }
+    var zoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.currentPage) { zoomed = false }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !zoomed,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            MediaZoomPage(
+                entry = entries[page],
+                loadImage = loadImage,
+                isActive = page == pagerState.currentPage,
+                onZoomChanged = { zoomed = it }
+            )
+        }
+
+        val current = entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
+        Surface(
+            color = Color(0xFF0C1218).copy(alpha = 0.90f),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = current.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${entries.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { onDownload(current) },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (busy) "保存中" else "下载到相册",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { onDelete(current) },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFF9A93).copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFFFF9A93),
+                            disabledContentColor = Color(0xFFFF9A93).copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "删除",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 private const val MIN_ZOOM = 1f
 private const val MAX_ZOOM = 6f
 private const val DOUBLE_TAP_ZOOM = 2.5f
