@@ -488,6 +488,22 @@ sequenceDiagram
 - 测试：`assembleRelease testDebugUnitTest` 通过，17/17 单测通过，零代码警告。
 - 未做：真机/模拟器点击与播放验证（本机无设备）；m3u8/HLS 未支持。
 
+### 9.4 Git 提交与远端同步
+
+- 远端：`origin` → `https://github.com/zbx44/VaultGuard.git`（public），默认分支 `main`；本地仓库位于 `D:\workbuddy工作区\个人密码保险箱\VaultGuard`。
+- **硬性规则：每次更新（代码/资源/文档/配置）完成并验证后，必须提交并推送到 `origin main`，不得只留在本地。** 提交信息格式：`<type>: <变更摘要>（v<版本>，如适用）`，常用 `feat` / `fix` / `docs` / `build` / `refactor` / `test` / `chore`。
+- 提交前检查：`git status --short` 核对改动范围；确认 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md` 已同步；确认暂存区不含 `keystore.properties`、`keystore/`、`release-mapping/`、`*.apk`、`.build-tools/`（均已在 `.gitignore`）。
+- 推送后核对：`git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 一致，`git status -sb` 显示与 `origin/main` 同步。
+- 本机访问 GitHub 的 TLS 变通（代理导致 schannel 证书吊销检查失败时必需）：
+
+```bash
+GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
+  git -c http.schannelCheckRevoke=false -c http.schannelUseSSLCAInfo=false push -u origin main
+```
+
+- 认证依赖 Windows 凭据管理器中 `zbx44` 的 PAT（repo 权限）；推送 401/403 时停下来向用户索要新 PAT，不把令牌写进仓库、命令行历史或文档。
+- 禁止 force push 与改写已推送历史；若远端已有新提交，先 `fetch` 查看再合并/变基解决。
+
 ---
 
 ## 10. 测试覆盖
@@ -543,4 +559,4 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 在 `MediaKind` 增加常量；`EncryptedMediaStore` 已有 `suffix` 与通用 `fileFor`；在 `VaultRepository` 增加对应 `add…FromUris` 与 `…Entries`；如需流式加密可复用 `VideoCrypto` 的分块思路；别忘了 `EncryptedMediaStore.delete`、备份打包/还原与 `Import` 清理分支。
 
 ### 评审清单
-改完任何功能必须过：`testDebugUnitTest` + `assembleRelease` → 检查 APK 权限/签名（无网络、无 USE_BIOMETRIC）→ 旧版数据/备份兼容 → 更新 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md`（如需）。
+改完任何功能必须过：`testDebugUnitTest` + `assembleRelease` → 检查 APK 权限/签名（无网络、无 USE_BIOMETRIC）→ 旧版数据/备份兼容 → 更新 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md`（如需）→ **提交并推送到 `origin main`，确认远端与本地 HEAD 一致**。

@@ -163,7 +163,7 @@ v1.5.0 功能已开发并构建通过，当前阶段**不急着加新功能**，
 4. **密钥纪律**：`keystore.properties`、`keystore/`、`release-mapping/` 绝不入库、不发给他人；README/说明/文档中不写密码明文。提醒用户离线备份签名密钥。
 5. **权限纪律**：不新增 `INTERNET`/`ACCESS_NETWORK_STATE` 等网络权限；媒体权限按实际功能最小化；发现合并进来的权限用 `tools:node="remove"` 移除并验证 APK。
 6. **测试纪律**：加密/格式/密码工具新增或修改必须有 JVM 单测；修 UI bug 至少跑类型编译与 release 构建；涉及旧数据的改动必须手工核对旧备份/旧库兼容。
-7. **Git**：小步提交，提交信息写清版本与变更点；不 force push、不改写历史；远端同步按用户提供的仓库与凭据进行（注意不要把密钥/签名文件推上去）。
+7. **Git（每次更新必做）**：**每次更新（代码、资源、文档、配置）完成并验证后，必须立即 `git commit` 并 `git push origin main`，不得把改动只留在本地。** 提交前先 `git status --short` 核对范围，确认 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md` 已按需同步；提交信息写清类型、变更点与版本（如 `feat: …（v1.5.0）`、`docs: …`）。推送后确认远端 `main` 与本地 HEAD 一致。小步提交，不 force push、不改写历史；绝不把 `keystore.properties`、`keystore/`、`release-mapping/`、APK、`.build-tools/` 推上去；远端 `origin` 为 `https://github.com/zbx44/VaultGuard.git`，凭据沿用本机凭据管理器，缺失时向用户索要 PAT。
 
 ---
 
@@ -176,4 +176,4 @@ v1.5.0 功能已开发并构建通过，当前阶段**不急着加新功能**，
 3. 实际检查 APK：签名有效（v2+v3）、权限无网络、体积无明显异常膨胀；确认可覆盖安装上一正式版（同证书、versionCode 递增）。
 4. 受影响主流程已在真机（或明确说明未做真机验证并列为待验证项）走通：创建/解锁、条目增删改、图片/视频导入与查看、备份导出/导入、锁库与自动锁定。
 5. 旧数据兼容：旧版 `vault.enc.json`、旧 `.vault` 备份可正常解锁/导入。
-6. 同步更新 `README.md`、`说明.md`（面向用户）与本文件/`ARCHITECTURE.md`（面向开发），清理临时产物，提交 Git。
+6. 同步更新 `README.md`、`说明.md`（面向用户）与本文件/`ARCHITECTURE.md`（面向开发），清理临时产物，**提交 Git 并推送到 `origin main`，确认远端与本地 HEAD 一致**。
