@@ -356,7 +356,9 @@ fun ItemEditorScreen(
     var item by remember(initial) { mutableStateOf(initial ?: VaultItem()) }
     var reveal by remember { mutableStateOf(false) }
     var generatorKey by remember { mutableStateOf<String?>(null) }
-    val fields = remember(item.type) { fieldsFor(item) }
+    // 注意：不能 remember(item.type) 缓存字段列表——否则输入后字段仍持有旧值，
+    // 重组时会把输入框内容重置为空，表现为“无法输入”
+    val fields = fieldsFor(item)
 
     Column(
         modifier = Modifier
