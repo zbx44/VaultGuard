@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.datasource.DataSource
 import com.vaultguard.app.VaultApplication
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.model.MediaEntry
@@ -39,7 +40,10 @@ data class VaultUiState(
     val unlocked: Boolean = false,
     val items: List<VaultItem> = emptyList(),
     val mediaEntries: List<MediaEntry> = emptyList(),
+    val videoEntries: List<MediaEntry> = emptyList(),
     val busy: Boolean = false,
+    /** 视频流式加密时的进度文字；非 null 表示正在执行耗时导入 */
+    val progressText: String? = null,
     val toast: String? = null,
     val lockedOutUntil: Long = 0L,
     val autoLockSeconds: Int = 60,
@@ -70,6 +74,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     unlocked = repository.isUnlocked,
                     items = repository.items(),
                     mediaEntries = runCatching { repository.mediaEntries() }.getOrDefault(emptyList()),
+                    videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds
                 )
@@ -313,8 +318,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onAlbumDeleteResult(success: Boolean) {
-        showToast(if (success) "已从相册删除原图" else "图片已加密，相册原图未删除（可手动删除）")
+    fun onAlbumDeleteResult(success: Boolean, video: Boolean = false) {
+        val what = if (video) "原视频" else "原图"
+        showToast(if (success) "已从手机删除$what" else "已加密，${what}未删除（可手动删除）")
     }
 
     fun downloadMediaImage(context: Context, entry: MediaEntry) {
@@ -352,6 +358,110 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             onDone()
         }
     }
+
+    // ---------------- 加密视频 ----------------
+
+    /** 解密视频缩略图；按 ID 缓存，锁定后清空 */
+    suspend fun loadVideoThumbnail(id: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        thumbnailCache[id]?.let { return@withContext it }
+        val bytes = runCatching { repository.readMediaThumb(id) }.getOrNull() ?: return@withContext null
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } finally {
+            bytes.wipe()
+        }
+        val image = bitmap?.asImageBitmap()
+        if (image != null) thumbnailCache[id] = image
+        image
+    }
+
+    fun pickAndEncryptVideos(
+        context: Context,
+        uris: List<Uri>,
+        onDeleteRequest: (PendingIntent) -> Unit
+    ) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在准备加密视频…") }
+            val outcome = runCatching {
+                repository.addVideosFromUris(context, uris) { index, total, name ->
+                    _uiState.update {
+                        it.copy(progressText = "正在加密 ${index + 1}/$total：${name.take(24)}")
+                    }
+                }
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            clearImageCache()
+            refresh()
+            val result = outcome.getOrElse {
+                showToast("视频加密失败：${it.message ?: "未知错误"}")
+                return@launch
+            }
+            if (result.added == 0) {
+                val reason = if (result.insufficientSpace > 0) "手机剩余空间不足" else "请检查视频读取权限或重试"
+                showToast("没有视频被加密，$reason")
+                return@launch
+            }
+            // 系统文件选择器（SAF）选的视频没有 MediaStore 记录，加密后直接尝试删除原文件
+            var safDeleted = 0
+            val remainingOther = mutableListOf<Uri>()
+            for (uri in result.otherUris) {
+                if (runCatching { MediaAlbumService.deleteSafDocument(context, uri) }.getOrDefault(false)) {
+                    safDeleted++
+                } else {
+                    remainingOther.add(uri)
+                }
+            }
+            val failedText = buildString {
+                if (result.failed > 0) {
+                    append("，${result.failed} 个失败")
+                    if (result.insufficientSpace > 0) append("（${result.insufficientSpace} 个空间不足）")
+                }
+                if (safDeleted > 0) append("，已删除 $safDeleted 个原文件")
+            }
+            showToast("已加密 ${result.added} 个视频$failedText")
+            if (result.mediaStoreUris.isNotEmpty()) {
+                requestVideoDeletion(context, result.mediaStoreUris, onDeleteRequest)
+            } else if (remainingOther.isNotEmpty()) {
+                showToast("视频已加密，但原文件需在文件管理中手动删除")
+            }
+        }
+    }
+
+    private fun requestVideoDeletion(
+        context: Context,
+        uris: List<Uri>,
+        onDeleteRequest: (PendingIntent) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val pending = MediaAlbumService.createDeleteRequest(context, uris, video = true)
+            if (pending != null) {
+                onDeleteRequest(pending)
+            } else {
+                showToast("视频已加密，但系统未允许自动删除原视频，请手动删除")
+            }
+        } else {
+            val deleted = MediaAlbumService.deleteLegacy(context, uris, video = true)
+            showToast(
+                if (deleted > 0) "已从手机删除 $deleted 个原视频"
+                else "视频已加密，但原视频需手动删除"
+            )
+        }
+    }
+
+    fun deleteVideo(id: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            runCatching { repository.deleteMedia(id) }
+            thumbnailCache.remove(id)
+            showToast("已删除加密视频")
+            refresh()
+            onDone()
+        }
+    }
+
+    /** 播放器用的解密数据源工厂：按需分块解密，不落明文文件 */
+    fun videoDataSourceFactory(id: String): DataSource.Factory =
+        DataSource.Factory { repository.newVideoDataSource(id) }
 
     fun onAppBackground() {
         if (_uiState.value.unlocked) {

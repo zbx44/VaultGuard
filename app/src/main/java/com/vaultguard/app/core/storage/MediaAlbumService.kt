@@ -7,6 +7,8 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -36,6 +38,27 @@ data class AlbumImage(
     val sizeBytes: Long
 )
 
+/** 系统媒体库中的视频条目（供 App 内视频多选页使用） */
+data class AlbumVideo(
+    val id: Long,
+    val uri: Uri,
+    val displayName: String,
+    val dateAddedSeconds: Long,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val folder: String
+)
+
+/** 从视频文件读取到的元数据（时长、尺寸、原始大小） */
+data class VideoInfo(
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long = 0L
+)
+
 sealed interface GallerySaveResult {
     data class Success(val uri: Uri, val name: String) : GallerySaveResult
     data object PermissionRequired : GallerySaveResult
@@ -54,6 +77,17 @@ object MediaAlbumService {
 
     fun hasReadPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, requiredReadPermission()) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun requiredVideoPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    fun hasVideoReadPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, requiredVideoPermission()) ==
             PackageManager.PERMISSION_GRANTED
 
     /** Android 9 及以下写公共相册需要 WRITE_EXTERNAL_STORAGE；Android 10+ 走 MediaStore 无需权限 */
@@ -201,7 +235,7 @@ object MediaAlbumService {
     }.getOrNull()
 
     /** 将相册选择器返回的 DocumentsProvider URI 转为 MediaStore URI，供系统删除请求使用 */
-    fun toMediaStoreUri(context: Context, uri: Uri): Uri? {
+    fun toMediaStoreUri(context: Context, uri: Uri, video: Boolean = false): Uri? {
         if (uri.authority == MediaStore.AUTHORITY) return uri
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
         if (uri.authority == "com.android.providers.media.documents") {
@@ -210,37 +244,50 @@ object MediaAlbumService {
             if (parts.size == 2) {
                 val id = parts[1].toLongOrNull() ?: return null
                 val collection = when (parts[0]) {
-                    "external" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                    "internal" -> MediaStore.Images.Media.INTERNAL_CONTENT_URI
+                    "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    "external" -> if (video) {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                    "internal" -> if (video) {
+                        MediaStore.Video.Media.INTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.INTERNAL_CONTENT_URI
+                    }
                     else -> return null
                 }
                 return ContentUris.withAppendedId(collection, id)
             }
         }
-        // 其他文件选择器：按 _data 路径反查 MediaStore 图片记录
+        // 其他文件选择器：按 _data 路径反查 MediaStore 图片/视频记录
         val path = query(context.contentResolver, uri, MediaStore.MediaColumns.DATA) ?: return null
+        val collection = if (video) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
         return runCatching {
             context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Images.Media._ID),
-                "${MediaStore.Images.Media.DATA}=?",
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DATA}=?",
                 arrayOf(path),
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        cursor.getLong(0)
-                    )
+                    ContentUris.withAppendedId(collection, cursor.getLong(0))
                 } else null
             }
         }.getOrNull()
     }
 
     /** Android 11+：返回系统删除确认弹窗的 PendingIntent；返回 null 表示系统拒绝 */
-    fun createDeleteRequest(context: Context, uris: List<Uri>): PendingIntent? {
+    fun createDeleteRequest(context: Context, uris: List<Uri>, video: Boolean = false): PendingIntent? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || uris.isEmpty()) return null
-        val mediaUris = uris.mapNotNull { toMediaStoreUri(context, it) }.distinct()
+        val mediaUris = uris.mapNotNull { toMediaStoreUri(context, it, video) }.distinct()
         if (mediaUris.isEmpty()) return null
         return runCatching {
             MediaStore.createDeleteRequest(context.contentResolver, mediaUris)
@@ -248,14 +295,29 @@ object MediaAlbumService {
     }
 
     /** Android 10 及以下：尝试直接删除，返回成功删除的条数 */
-    fun deleteLegacy(context: Context, uris: List<Uri>): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || !hasReadPermission(context)) return 0
+    fun deleteLegacy(context: Context, uris: List<Uri>, video: Boolean = false): Int {
+        val permitted = if (video) hasVideoReadPermission(context) else hasReadPermission(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || !permitted) return 0
         var count = 0
         for (uri in uris) {
-            val target = toMediaStoreUri(context, uri) ?: uri
+            val target = toMediaStoreUri(context, uri, video) ?: uri
             count += runCatching { context.contentResolver.delete(target, null, null) }.getOrDefault(0)
         }
         return count
+    }
+
+    fun isMediaStoreUri(uri: Uri): Boolean = uri.authority == MediaStore.AUTHORITY
+
+    /**
+     * 通过系统文件选择器（SAF）选的视频不在 MediaStore 中，无法走 createDeleteRequest；
+     * 尝试用 DocumentsContract / ContentResolver 直接删除原文件。失败则需用户手动删除。
+     */
+    fun deleteSafDocument(context: Context, uri: Uri): Boolean {
+        if (isMediaStoreUri(uri)) return false
+        val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            .getOrDefault(false)
+        if (deleted) return true
+        return runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
     }
 
     /** 查询系统相册中的全部图片（按时间倒序），供 App 内多选使用 */
@@ -324,4 +386,132 @@ object MediaAlbumService {
                 }
             }.getOrNull()
         }
+
+    // ---------------- 视频 ----------------
+
+    private val QUARK_MARKERS = listOf("quark", "夸克")
+
+    /** 判断视频是否来自夸克浏览器下载（检查路径、文件夹名与文件名） */
+    fun isQuarkSource(vararg texts: String?): Boolean =
+        texts.any { text -> text != null && QUARK_MARKERS.any { text.contains(it, ignoreCase = true) } }
+
+    /** 查询系统媒体库中的视频（按时间倒序）；onlyQuark 为 true 时只保留夸克下载目录下的视频 */
+    @Suppress("DEPRECATION")
+    suspend fun listVideos(context: Context, onlyQuark: Boolean): List<AlbumVideo> = withContext(Dispatchers.IO) {
+        val result = ArrayList<AlbumVideo>()
+        val projection = buildList {
+            add(MediaStore.Video.Media._ID)
+            add(MediaStore.Video.Media.DISPLAY_NAME)
+            add(MediaStore.Video.Media.DATE_ADDED)
+            add(MediaStore.Video.Media.SIZE)
+            add(MediaStore.Video.Media.DURATION)
+            add(MediaStore.Video.Media.WIDTH)
+            add(MediaStore.Video.Media.HEIGHT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Video.Media.RELATIVE_PATH)
+            } else {
+                add(MediaStore.Video.Media.DATA)
+            }
+        }.toTypedArray()
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val widthCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                val heightCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                val folderCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                } else {
+                    cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+                }
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = if (cursor.isNull(nameCol)) "VID_$id.mp4" else cursor.getString(nameCol)
+                    val folder = if (folderCol >= 0 && !cursor.isNull(folderCol)) cursor.getString(folderCol) else ""
+                    if (onlyQuark && !isQuarkSource(folder, name)) continue
+                    result.add(
+                        AlbumVideo(
+                            id = id,
+                            uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id),
+                            displayName = name,
+                            dateAddedSeconds = if (cursor.isNull(dateCol)) 0L else cursor.getLong(dateCol),
+                            sizeBytes = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol),
+                            durationMs = if (durCol >= 0 && !cursor.isNull(durCol)) cursor.getLong(durCol) else 0L,
+                            width = if (widthCol >= 0 && !cursor.isNull(widthCol)) cursor.getInt(widthCol) else 0,
+                            height = if (heightCol >= 0 && !cursor.isNull(heightCol)) cursor.getInt(heightCol) else 0,
+                            folder = folder
+                        )
+                    )
+                }
+            }
+        }
+        result
+    }
+
+    /** 读取视频时长、画面尺寸与文件大小；解析失败时返回 0 值，不影响加密流程 */
+    fun readVideoInfo(context: Context, uri: Uri): VideoInfo {
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) size = c.getLong(0)
+            }
+        }
+        var duration = 0L
+        var width = 0
+        var height = 0
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) {
+                val tmp = width
+                width = height
+                height = tmp
+            }
+        } catch (_: Throwable) {
+            // 部分格式 MediaMetadataRetriever 无法解析，忽略元数据
+        } finally {
+            runCatching { retriever.release() }
+        }
+        return VideoInfo(duration, width, height, size)
+    }
+
+    /** 取视频首帧并缩放到最长边不超过 maxEdge，用于加密缩略图与选择页预览 */
+    fun extractVideoFrame(context: Context, uri: Uri, maxEdge: Int = 360): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val frame = runCatching {
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }.getOrNull() ?: runCatching { retriever.getFrameAtTime(-1L) }.getOrNull() ?: return null
+            val longest = maxOf(frame.width, frame.height)
+            if (longest <= maxEdge || longest == 0) {
+                frame
+            } else {
+                val scale = maxEdge.toFloat() / longest
+                val w = (frame.width * scale).toInt().coerceAtLeast(1)
+                val h = (frame.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(frame, w, h, true).also { if (it !== frame) frame.recycle() }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    suspend fun loadVideoThumbnail(context: Context, uri: Uri, maxEdge: Int = 320): Bitmap? =
+        withContext(Dispatchers.IO) { extractVideoFrame(context, uri, maxEdge) }
 }

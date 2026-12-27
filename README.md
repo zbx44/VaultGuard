@@ -5,7 +5,7 @@
 - 语言：Kotlin + Jetpack Compose（Material 3）
 - 最低系统：Android 9（API 28），目标 Android 15（API 35）
 - 解锁方式：**仅主密码**（至少 6 位），不提供指纹或其他生物识别解锁
-- 权限：仅相册读取（Android 13+ 为 `READ_MEDIA_IMAGES`，旧系统为 `READ_EXTERNAL_STORAGE`）与 Android 9 保存图片所需的 `WRITE_EXTERNAL_STORAGE`（`maxSdkVersion=28`），**不申请网络权限**
+- 权限：相册与视频读取（Android 13+ 为 `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`，旧系统为 `READ_EXTERNAL_STORAGE`）与 Android 9 保存图片所需的 `WRITE_EXTERNAL_STORAGE`（`maxSdkVersion=28`），**不申请网络权限**（Media3 默认合并的 `ACCESS_NETWORK_STATE` 已显式移除）
 
 ## 安全模型（信封加密）
 
@@ -19,13 +19,16 @@
 - **仅主密码解锁**：不保存指纹模板，也不保留任何生物识别包装密钥。升级前开启过指纹的旧保险箱，首次用主密码解锁后会自动清除遗留的 Keystore 包装密钥与密文中的旧指纹字段，旧主密码仍然有效。
 - **附加防护**：`FLAG_SECURE` 禁止截屏与最近任务预览、`allowBackup=false` 禁止云备份与设备迁移、后台超时自动锁定并清空内存密钥、复制密码后定时清空剪贴板。
 - **加密图片**：相册多选（不限张数）→ 逐张用 VMK + 独立 IV + 绑定图片 ID 的 AAD 加密后存入私有目录 `filesDir/vault/media/<UUID>.enc`，图片索引同样加密；加密成功后再请求系统删除相册原图（Android 11+ 由系统弹确认框）。App 内提供缩略图网格与全屏查看，支持双指缩放、拖动、双击缩放、左右/上下滑动切换；全屏页可点「下载」把图片无损保存回系统相册 `Pictures/私语`，用于恢复或导出。
-- **换机迁移**：导出的 `.vault` 文件整体仍是密文（含图片密文），导入时输入原主密码即可。
+- **加密视频（SYV1 分块格式）**：视频按 1 MiB 分块做 AES-256-GCM 加密，每块独立随机 IV，AAD 绑定视频 ID、文件随机 salt、块序号与分块大小（防调包、重排、截断与跨文件拼接）；块数、明文总长与文件长度由加密认证的元数据严格校验。加密导入全程流式处理、写临时文件后原子改名，同时保存加密缩略图与时长/尺寸；导入成功后请求系统删除原视频。播放使用 Media3 ExoPlayer + 自定义解密数据源 `VideoDataSource`，按需读取并解密播放器所需分块，**不写明文临时文件**；支持进度拖动与全屏横屏，切后台自动暂停，离开页面或锁定即释放并清空缓冲。视频选择页默认筛选夸克下载（路径或文件名含 quark / 夸克），可切换全部视频，并支持系统文件选择器兜底。
+- **换机迁移**：导出的 `.vault` 文件整体仍是密文；没有视频时沿用旧版单 JSON（图片密文 base64），包含视频时自动改为 ZIP 容器（`vault.json` + 原始加密媒体文件流式写出）。导入自动识别两种格式并兼容旧备份，媒体在密码校验通过后才替换进保险箱。
 
 ## 功能
 
 - 解锁：创建主密码（至少 6 位，强度评估仅作提示）、主密码解锁、失败退避锁定
 - 条目类型：账号密码、银行卡、身份信息、动态口令（RFC 6238，实时验证码与倒计时）、自定义字段
 - 工具：安全密码生成器（`SecureRandom`，无取模偏差）
+- 加密相册：多选导入、缩略图网格、全屏缩放滑动、下载回相册
+- 加密视频：夸克下载筛选 / 全部视频多选导入、分块加密、应用内安全播放与全屏、删除
 - 设置：修改主密码（至少 6 位，仅重封装 VMK，不重加密条目）、自动锁定与剪贴板清空策略、加密导出/导入
 
 ## 项目结构
@@ -34,11 +37,12 @@
 app/src/main/java/com/vaultguard/app/
 ├── AppContainer.kt              # 手动依赖注入容器，扩展新模块在此注册
 ├── core/
-│   ├── crypto/                  # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密
-│   ├── model/                   # VaultItem、EncryptedMedia 等数据模型
-│   ├── storage/                 # 原子密文存储、设置、加密媒体存储、相册适配、导入导出、同步适配器扩展点
+│   ├── crypto/                  # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密、VideoCrypto（SYV1 分块）
+│   ├── media/                   # VideoDataSource：给 ExoPlayer 用的按需解密数据源
+│   ├── model/                   # VaultItem、EncryptedMedia（MediaEntry 含图片/视频）等数据模型
+│   ├── storage/                 # 原子密文存储、设置、加密媒体存储、相册/视频适配、导入导出（JSON/ZIP）、同步适配器扩展点
 │   └── util/                    # 密码生成器、TOTP 生成器
-└── ui/                          # Compose 界面：解锁、主页、条目、加密相册、设置
+└── ui/                          # Compose 界面：解锁、主页、条目、加密相册、加密视频（列表/选择/播放）、设置
 ```
 
 扩展点：`ItemType` + `customFields` 新增数据类型无需改动密文格式；`VaultSyncAdapter` 预留端到端加密同步接口（只传密文）。
@@ -48,14 +52,14 @@ app/src/main/java/com/vaultguard/app/
 需要 JDK 17 与 Android SDK（platform 35、build-tools 35.0.0）。
 
 ```bash
-# 单元测试（加密核心、TOTP 向量、媒体 AAD 防调包等）
+# 单元测试（加密核心、TOTP 向量、媒体 AAD 防调包、视频分块防篡改/重排/截断等）
 ./gradlew testDebugUnitTest
 
 # 编译调试包
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 
-# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 2.4 MB）
+# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 3.6 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```

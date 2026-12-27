@@ -41,6 +41,15 @@ object MediaCrypto {
         return cipher.doFinal(body)
     }
 
+    /** 视频缩略图使用独立的 AAD 命名空间（"thumb:<id>"），避免与主文件密文互换 */
+    fun thumbAadId(id: String): String = "thumb:$id"
+
+    fun sealThumb(vmk: ByteArray, id: String, plaintext: ByteArray): ByteArray =
+        seal(vmk, thumbAadId(id), plaintext)
+
+    fun openThumb(vmk: ByteArray, id: String, sealed: ByteArray): ByteArray =
+        open(vmk, thumbAadId(id), sealed)
+
     fun sealIndex(vmk: ByteArray, index: MediaIndex): SealedBlob {
         val plain = VaultFile.JsonCodec.encodeToString(index).toByteArray(Charsets.UTF_8)
         return try {

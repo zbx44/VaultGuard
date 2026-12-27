@@ -1,21 +1,29 @@
 package com.vaultguard.app.core.storage
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import com.vaultguard.app.core.crypto.CryptoConstants
 import com.vaultguard.app.core.crypto.MediaCrypto
 import com.vaultguard.app.core.crypto.VaultCryptoService
 import com.vaultguard.app.core.crypto.VaultFile
 import com.vaultguard.app.core.crypto.VaultSession
+import com.vaultguard.app.core.crypto.VideoCrypto
 import com.vaultguard.app.core.crypto.fromBase64
 import com.vaultguard.app.core.crypto.toBase64
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.media.VideoDataSource
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaIndex
+import com.vaultguard.app.core.model.MediaKind
 import com.vaultguard.app.core.model.SealedMediaArchive
 import com.vaultguard.app.core.model.VaultItem
+import androidx.media3.datasource.DataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 
 sealed interface UnlockResult {
@@ -37,6 +45,15 @@ data class MediaAddOutcome(
     val added: Int,
     val failed: Int,
     val uris: List<Uri>
+)
+
+/** 批量加密视频的结果；区分 MediaStore 与文件选择器来源，便于各自走对应的删除流程 */
+data class VideoAddOutcome(
+    val added: Int,
+    val failed: Int,
+    val mediaStoreUris: List<Uri>,
+    val otherUris: List<Uri>,
+    val insufficientSpace: Int = 0
 )
 
 /** 领域层：管理内存会话、条目 CRUD、加密图片、失败退避、导入导出与设置 */
@@ -140,11 +157,17 @@ class VaultRepository(
 
     // ---------------- 加密图片 ----------------
 
-    suspend fun mediaEntries(): List<MediaEntry> {
+    private suspend fun allEntries(): List<MediaEntry> {
         val active = requireSession()
         return readMediaIndex(currentFile(), active.masterKey)
             .entries.sortedByDescending { it.addedAt }
     }
+
+    /** 加密图片（不含视频） */
+    suspend fun mediaEntries(): List<MediaEntry> = allEntries().filter { !it.isVideo }
+
+    /** 加密视频 */
+    suspend fun videoEntries(): List<MediaEntry> = allEntries().filter { it.isVideo }
 
     private var indexCache: MediaIndex? = null
 
@@ -186,7 +209,7 @@ class VaultRepository(
             val mime = MediaAlbumService.mimeType(context, uri) ?: "image/jpeg"
             runCatching { mediaStore.write(id, sealed) }
                 .onSuccess {
-                    entries.add(MediaEntry(id, name, mime, sealed.size))
+                    entries.add(MediaEntry(id, name, mime, sealed.size.toLong()))
                     succeededUris.add(uri)
                 }
                 .onFailure { failed++ }
@@ -194,6 +217,109 @@ class VaultRepository(
         if (succeededUris.isNotEmpty()) saveMediaIndex(entries)
         MediaAddOutcome(succeededUris.size, failed, succeededUris)
     }
+
+    /**
+     * 逐个流式加密视频：分块 AES-256-GCM 直接写私有目录（不把整个视频读进内存），
+     * 同时提取时长/尺寸与首帧缩略图（缩略图同样加密保存）。
+     * 每成功一个立即落盘索引，单个失败不影响其他视频。
+     */
+    suspend fun addVideosFromUris(
+        context: Context,
+        uris: List<Uri>,
+        onProgress: (index: Int, total: Int, name: String) -> Unit = { _, _, _ -> }
+    ): VideoAddOutcome = withContext(Dispatchers.IO) {
+        val active = requireSession()
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
+        val storeUris = mutableListOf<Uri>()
+        val otherUris = mutableListOf<Uri>()
+        var failed = 0
+        var lowSpace = 0
+        val total = uris.size
+        for ((index, uri) in uris.withIndex()) {
+            val name = MediaAlbumService.displayName(context, uri) ?: "视频-${entries.size + 1}"
+            onProgress(index, total, name)
+            // 每个视频开始前重新确认会话：中途被锁定则立即中止，避免用已清零的密钥加密
+            val vmk = requireSession().masterKey
+            val id = UUID.randomUUID().toString()
+            val info = runCatching { MediaAlbumService.readVideoInfo(context, uri) }
+                .getOrDefault(VideoInfo())
+            val estimated = (if (info.sizeBytes > 0) info.sizeBytes else 0L) +
+                VideoCrypto.HEADER_BYTES + SPACE_SAFETY_MARGIN
+            if (info.sizeBytes > 0 && mediaStore.usableSpace() < estimated) {
+                failed++
+                lowSpace++
+                continue
+            }
+            val target = mediaStore.fileFor(id)
+            val temp = File(target.parentFile, "${target.name}.tmp")
+            val meta = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    VideoCrypto.encryptToFile(vmk, id, input, temp)
+                } ?: error("无法读取视频文件")
+            }.getOrNull()
+            if (meta == null || !temp.renameTo(target)) {
+                runCatching { temp.delete() }
+                runCatching { target.delete() }
+                failed++
+                continue
+            }
+            // 缩略图失败不影响视频入库（列表页会显示占位图标）
+            runCatching {
+                val sealedThumb = sealVideoThumb(context, uri, id, vmk)
+                if (sealedThumb != null) mediaStore.write(id, sealedThumb, ".thumb")
+            }
+            val mime = MediaAlbumService.mimeType(context, uri)
+                ?.takeIf { it.startsWith("video/") } ?: guessVideoMime(name)
+            entries.add(
+                MediaEntry(
+                    id = id,
+                    name = name,
+                    mime = mime,
+                    size = target.length(),
+                    kind = MediaKind.VIDEO,
+                    durationMs = info.durationMs,
+                    width = info.width,
+                    height = info.height
+                )
+            )
+            saveMediaIndex(entries)
+            if (MediaAlbumService.isMediaStoreUri(uri)) storeUris.add(uri) else otherUris.add(uri)
+        }
+        VideoAddOutcome(storeUris.size + otherUris.size, failed, storeUris, otherUris, lowSpace)
+    }
+
+    private fun sealVideoThumb(context: Context, uri: Uri, id: String, vmk: ByteArray): ByteArray? {
+        val bitmap = MediaAlbumService.extractVideoFrame(context, uri, 360) ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)) return null
+            MediaCrypto.sealThumb(vmk, id, out.toByteArray())
+        } finally {
+            runCatching { bitmap.recycle() }
+        }
+    }
+
+    private fun guessVideoMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "3gp" -> "video/3gpp"
+        "ts" -> "video/mp2t"
+        "flv" -> "video/x-flv"
+        else -> "video/mp4"
+    }
+
+    /** 解密视频缩略图（JPEG 字节）；没有缩略图返回 null */
+    suspend fun readMediaThumb(id: String): ByteArray? = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val sealed = mediaStore.read(id, ".thumb") ?: return@withContext null
+        MediaCrypto.openThumb(vmk, id, sealed)
+    }
+
+    /** 生成可被 Media3 直接读取的解密数据源（按需分块解密，不落明文临时文件） */
+    fun newVideoDataSource(id: String): DataSource =
+        VideoDataSource(mediaStore.fileFor(id), id) { requireSession().masterKey }
 
     suspend fun readMediaBytes(id: String): ByteArray? = withContext(Dispatchers.IO) {
         val vmk = requireSession().masterKey
@@ -211,61 +337,94 @@ class VaultRepository(
 
     // ---------------- 导入导出 ----------------
 
-    suspend fun exportRaw(): String = withContext(Dispatchers.IO) {
+    /**
+     * 组装导出内容：没有视频时沿用旧版单 JSON（图片密文以 base64 写入 mediaArchives）；
+     * 含视频时改为 ZIP 容器（vault.json + 原始密文文件流式写出），避免大视频撑爆内存。
+     */
+    private suspend fun buildBackupPayload(): BackupPayload = withContext(Dispatchers.IO) {
         val file = store.read() ?: error("保险箱文件不存在")
         val vmk = requireSession().masterKey
-        val index = readMediaIndex(file, vmk)
-        val archives = index.entries.mapNotNull { entry ->
-            mediaStore.read(entry.id)?.let { SealedMediaArchive(entry.id, it.toBase64()) }
+        val entries = readMediaIndex(file, vmk).entries
+        if (entries.none { it.isVideo }) {
+            val archives = entries.mapNotNull { entry ->
+                mediaStore.read(entry.id)?.let { SealedMediaArchive(entry.id, it.toBase64()) }
+            }
+            BackupPayload(VaultFile.toJson(file.copy(mediaArchives = archives)), emptyList(), asZip = false)
+        } else {
+            val files = entries.flatMap { entry ->
+                listOfNotNull(
+                    mediaStore.fileFor(entry.id).takeIf { it.exists() },
+                    mediaStore.fileFor(entry.id, ".thumb").takeIf { it.exists() }
+                )
+            }
+            BackupPayload(VaultFile.toJson(file.copy(mediaArchives = null)), files, asZip = true)
         }
-        VaultFile.toJson(file.copy(mediaArchives = archives))
     }
 
     suspend fun exportToUri(context: Context, uri: Uri) {
-        exportImport.exportToUri(context, uri, exportRaw())
+        val payload = buildBackupPayload()
+        exportImport.exportToUri(context, uri, payload)
     }
 
-    suspend fun createShareFile(context: Context) =
-        exportImport.createShareFile(context, exportRaw())
+    suspend fun createShareFile(context: Context): File {
+        val payload = buildBackupPayload()
+        return exportImport.createShareFile(context, payload)
+    }
 
     suspend fun importFromUri(context: Context, uri: Uri, password: CharArray): ImportResult {
-        val raw = try {
-            exportImport.readFromUri(context, uri)
-        } catch (t: Exception) {
-            return ImportResult.Error(t.message ?: "读取文件失败")
-        }
-        val imported = try {
-            val parsed = exportImport.parse(raw)
-            if (!crypto.validateImport(parsed)) return ImportResult.InvalidFormat
-            parsed
-        } catch (_: Exception) {
-            return ImportResult.InvalidFormat
-        }
-        val verified = crypto.unlockWithPassword(password, imported.copy(lockedUntil = 0L))
-        if (verified.isFailure) return ImportResult.WrongPassword
-        val verifiedSession = verified.getOrThrow()
-        verifiedSession.lock()
+        val tmpDir = File(context.cacheDir, "import-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val content = try {
+                exportImport.readBackup(context, uri, tmpDir)
+            } catch (t: Exception) {
+                return if (t is SerializationException || t is IllegalArgumentException) {
+                    ImportResult.InvalidFormat
+                } else {
+                    ImportResult.Error(t.message ?: "读取文件失败")
+                }
+            }
+            val imported = when (content) {
+                is BackupContent.LegacyJson -> content.vault
+                is BackupContent.Archive -> content.vault
+            }
+            if (!crypto.validateImport(imported)) return ImportResult.InvalidFormat
+            val verified = crypto.unlockWithPassword(password, imported.copy(lockedUntil = 0L))
+            if (verified.isFailure) return ImportResult.WrongPassword
+            val verifiedSession = verified.getOrThrow()
+            verifiedSession.lock()
 
-        session?.lock()
-        session = null
-        // 旧版本的指纹包装字段会被序列化器忽略，导入时不再保留
-        val clean = imported.copy(
-            mediaArchives = null,
-            failedAttempts = 0,
-            lockedUntil = 0L,
-            updatedAt = System.currentTimeMillis()
-        )
-        cachedFile = clean
-        indexCache = null
-        store.write(clean)
-        mediaStore.purgeAll()
-        for (archive in imported.mediaArchives.orEmpty()) {
-            runCatching { mediaStore.write(archive.id, archive.payload.fromBase64()) }
-        }
-        return when (val unlocked = unlockWithPassword(password)) {
-            UnlockResult.Success -> ImportResult.Success
-            ImportResult.WrongPassword -> ImportResult.WrongPassword
-            else -> ImportResult.Error("导入后解锁失败")
+            session?.lock()
+            session = null
+            // 旧版本的指纹包装字段会被序列化器忽略，导入时不再保留
+            val clean = imported.copy(
+                mediaArchives = null,
+                failedAttempts = 0,
+                lockedUntil = 0L,
+                updatedAt = System.currentTimeMillis()
+            )
+            cachedFile = clean
+            indexCache = null
+            store.write(clean)
+            mediaStore.purgeAll()
+            when (content) {
+                is BackupContent.LegacyJson -> {
+                    for (archive in imported.mediaArchives.orEmpty()) {
+                        runCatching { mediaStore.write(archive.id, archive.payload.fromBase64()) }
+                    }
+                }
+                is BackupContent.Archive -> {
+                    tmpDir.listFiles()?.forEach { file ->
+                        runCatching { mediaStore.restoreFile(file) }
+                    }
+                }
+            }
+            return when (val unlocked = unlockWithPassword(password)) {
+                UnlockResult.Success -> ImportResult.Success
+                ImportResult.WrongPassword -> ImportResult.WrongPassword
+                else -> ImportResult.Error("导入后解锁失败")
+            }
+        } finally {
+            runCatching { tmpDir.deleteRecursively() }
         }
     }
 
@@ -287,5 +446,10 @@ class VaultRepository(
         session = null
         cachedFile = null
         indexCache = null
+    }
+
+    companion object {
+        /** 空间检查的安全余量：至少留出 32 MiB */
+        private const val SPACE_SAFETY_MARGIN = 32L * 1024 * 1024
     }
 }

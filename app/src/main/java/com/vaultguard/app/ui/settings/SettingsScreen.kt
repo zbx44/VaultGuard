@@ -115,6 +115,7 @@ fun SettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatusRow("已加密条目", "${state.items.size} 条")
             StatusRow("加密图片", "${state.mediaEntries.size} 张")
+            StatusRow("加密视频", "${state.videoEntries.size} 个")
             StatusRow("解锁方式", "仅主密码")
             Text(
                 text = "磁盘仅存密文；主密码不存储、不上传、无法找回，请勿遗忘。",
@@ -151,7 +152,7 @@ fun SettingsScreen(
 
         SectionCard("修改主密码") {
             Text(
-                text = "修改主密码只重新封装密钥，所有条目与图片密文无需重新加密。",
+                text = "修改主密码只重新封装密钥，所有条目、图片与视频密文无需重新加密。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -195,7 +196,7 @@ fun SettingsScreen(
 
         SectionCard("加密备份与迁移") {
             Text(
-                text = "导出的 .vault 文件同样是全密文，换机后输入原主密码即可导入；请妥善保管备份文件。",
+                text = "导出的 .vault 文件同样是全密文（含加密图片与视频），换机后输入原主密码即可导入；请妥善保管备份文件。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

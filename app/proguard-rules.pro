@@ -30,3 +30,8 @@
 -keepclassmembers enum com.vaultguard.app.** {
     *;
 }
+
+# ---------------- Media3 / ExoPlayer ----------------
+# Media3 各 AAR 自带 consumer ProGuard 规则（反射构造 Renderer / MediaSource 等），构建时会自动合并。
+# 自定义解密数据源由 VideoDataSource 直接引用，额外保留其入口成员作为兜底。
+-keep class com.vaultguard.app.core.media.VideoDataSource { *; }

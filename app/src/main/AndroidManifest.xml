@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 纯本地离线：不申请网络权限；相册权限仅用于加密图片、保存解密图片与请求系统删除原图 -->
+    <!-- 纯本地离线：不申请网络权限（Media3 默认会合并 ACCESS_NETWORK_STATE，这里显式移除）；
+         媒体权限仅用于加密图片/视频、保存解密图片与请求系统删除原文件 -->
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

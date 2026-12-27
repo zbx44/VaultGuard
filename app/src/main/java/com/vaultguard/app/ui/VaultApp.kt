@@ -7,7 +7,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -15,6 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
@@ -25,10 +32,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -36,7 +45,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -48,6 +60,9 @@ import com.vaultguard.app.ui.home.HomeScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
+import com.vaultguard.app.ui.media.VideoGalleryScreen
+import com.vaultguard.app.ui.media.VideoPickerScreen
+import com.vaultguard.app.ui.media.VideoPlayerScreen
 import com.vaultguard.app.ui.settings.SettingsScreen
 import com.vaultguard.app.ui.theme.BrandColors
 import com.vaultguard.app.ui.unlock.UnlockScreen
@@ -62,6 +77,9 @@ private sealed interface Route {
     data object Media : Route
     data object PickAlbum : Route
     data class MediaViewer(val index: Int) : Route
+    data object Video : Route
+    data object PickVideo : Route
+    data class VideoPlayer(val id: String) : Route
     data class Detail(val id: String) : Route
     data class Editor(val id: String?) : Route
     data object Settings : Route
@@ -69,9 +87,10 @@ private sealed interface Route {
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Media, Route.Settings -> Route.Home
+    Route.List, Route.Media, Route.Settings, Route.Video -> Route.Home
     Route.PickAlbum -> Route.Media
     is Route.MediaViewer -> Route.Media
+    Route.PickVideo, is Route.VideoPlayer -> Route.Video
     is Route.Detail, is Route.Editor -> Route.List
 }
 
@@ -82,6 +101,9 @@ private fun Route.title(): String = when (this) {
     Route.Media -> "加密相册"
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
+    Route.Video -> "加密视频"
+    Route.PickVideo -> "选择视频"
+    is Route.VideoPlayer -> "播放视频"
     is Route.Detail -> "条目详情"
     is Route.Editor -> "编辑条目"
     Route.Settings -> "设置"
@@ -94,14 +116,22 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     var route by remember { mutableStateOf<Route>(if (state.unlocked) Route.Home else Route.Unlock) }
     var verticalPager by remember { mutableStateOf(false) }
     var pendingMediaDelete by remember { mutableStateOf<MediaEntry?>(null) }
+    var deleteIsVideo by remember { mutableStateOf(false) }
+    var playerFullscreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.unlocked) {
         if (!state.unlocked) {
             viewModel.clearImageCache()
+            playerFullscreen = false
             route = Route.Unlock
         } else if (route == Route.Unlock) {
             route = Route.Home
         }
+    }
+
+    // 离开播放页时复位全屏状态
+    LaunchedEffect(route) {
+        if (route !is Route.VideoPlayer) playerFullscreen = false
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -114,7 +144,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
 
     val deleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
         rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            viewModel.onAlbumDeleteResult(result.resultCode == Activity.RESULT_OK)
+            viewModel.onAlbumDeleteResult(result.resultCode == Activity.RESULT_OK, deleteIsVideo)
         }
 
     // Android 9 保存到公共相册需要写权限；Android 10+ 走 MediaStore 无需申请
@@ -131,22 +161,22 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
         }
 
     val view = LocalView.current
-    // 解锁页是深墨蓝底，其余页面是浅色纸张底：同步切换状态栏 / 导航栏图标深浅
+    // 解锁页和播放页是深色底，其余页面是浅色纸张底：同步切换状态栏 / 导航栏图标深浅
     SideEffect {
         val controller = WindowCompat.getInsetsController(activity.window, view)
-        val lightBackground = route != Route.Unlock
+        val lightBackground = route != Route.Unlock && route !is Route.VideoPlayer
         controller.isAppearanceLightStatusBars = lightBackground
         controller.isAppearanceLightNavigationBars = lightBackground
     }
 
     Scaffold(
-        containerColor = if (route == Route.Unlock) {
-            BrandColors.InkDeep
-        } else {
-            MaterialTheme.colorScheme.background
+        containerColor = when (route) {
+            Route.Unlock -> BrandColors.InkDeep
+            is Route.VideoPlayer -> Color.Black
+            else -> MaterialTheme.colorScheme.background
         },
         topBar = {
-            if (route != Route.Unlock) {
+            if (route != Route.Unlock && route !is Route.VideoPlayer) {
                 TopAppBar(
                     title = {
                         // 主页自带品牌标题，顶栏只保留右侧操作按钮
@@ -219,6 +249,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
             val current = when {
                 currentRoute is Route.Detail && state.items.none { it.id == currentRoute.id } -> Route.List
                 currentRoute is Route.MediaViewer && state.mediaEntries.isEmpty() -> Route.Media
+                currentRoute is Route.VideoPlayer && state.videoEntries.none { it.id == currentRoute.id } -> Route.Video
                 else -> currentRoute
             }
             when (current) {
@@ -233,8 +264,10 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 Route.Home -> HomeScreen(
                     itemsCount = state.items.size,
                     mediaCount = state.mediaEntries.size,
+                    videoCount = state.videoEntries.size,
                     onOpenItems = { route = Route.List },
-                    onOpenMedia = { route = Route.Media }
+                    onOpenMedia = { route = Route.Media },
+                    onOpenVideos = { route = Route.Video }
                 )
 
                 Route.List -> VaultListScreen(
@@ -256,11 +289,49 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onConfirm = { uris ->
                         route = Route.Media
                         viewModel.pickAndEncryptImages(activity, uris) { pending ->
+                            deleteIsVideo = false
                             deleteLauncher.launch(IntentSenderRequest.Builder(pending).build())
                         }
                     },
                     onMessage = { viewModel.showToast(it) }
                 )
+
+                Route.Video -> VideoGalleryScreen(
+                    entries = state.videoEntries,
+                    busy = state.busy,
+                    loadThumbnail = { id -> viewModel.loadVideoThumbnail(id) },
+                    onPickClick = { route = Route.PickVideo },
+                    onOpen = { entry -> route = Route.VideoPlayer(entry.id) },
+                    onDelete = { entry -> viewModel.deleteVideo(entry.id) {} }
+                )
+
+                Route.PickVideo -> VideoPickerScreen(
+                    onConfirm = { uris ->
+                        route = Route.Video
+                        viewModel.pickAndEncryptVideos(activity, uris) { pending ->
+                            deleteIsVideo = true
+                            deleteLauncher.launch(IntentSenderRequest.Builder(pending).build())
+                        }
+                    },
+                    onMessage = { viewModel.showToast(it) }
+                )
+
+                is Route.VideoPlayer -> {
+                    val entry = state.videoEntries.firstOrNull { it.id == current.id }
+                    if (entry != null) {
+                        VideoPlayerScreen(
+                            entry = entry,
+                            dataSourceFactory = viewModel.videoDataSourceFactory(entry.id),
+                            fullscreen = playerFullscreen,
+                            onToggleFullscreen = { playerFullscreen = !playerFullscreen },
+                            onBack = {
+                                playerFullscreen = false
+                                route = Route.Video
+                            },
+                            onMessage = { viewModel.showToast(it) }
+                        )
+                    }
+                }
 
                 is Route.MediaViewer -> MediaViewerScreen(
                     entries = state.mediaEntries,
@@ -312,6 +383,36 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onExportToUri = { uri -> viewModel.exportToUri(activity, uri) },
                     onImport = { uri, pwd, done -> viewModel.importFromUri(activity, uri, pwd, done) }
                 )
+            }
+
+            // 视频流式加密进度遮罩（防止加密过程中误触其他操作）
+            state.progressText?.let { text ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .pointerInput(Unit) { detectTapGestures { } },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 8.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 3.dp)
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         }
     }

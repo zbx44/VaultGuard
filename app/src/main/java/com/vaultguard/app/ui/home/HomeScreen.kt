@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -40,14 +41,16 @@ import androidx.compose.ui.unit.sp
 import com.vaultguard.app.ui.common.PillBadge
 
 /**
- * 主页：解锁后先选择「查看个人信息」或「查看图片」。
+ * 主页：解锁后先选择「查看个人信息」「查看图片」或「查看视频」。
  */
 @Composable
 fun HomeScreen(
     itemsCount: Int,
     mediaCount: Int,
+    videoCount: Int,
     onOpenItems: () -> Unit,
-    onOpenMedia: () -> Unit
+    onOpenMedia: () -> Unit,
+    onOpenVideos: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -150,6 +153,15 @@ fun HomeScreen(
             badge = "共 $mediaCount 张",
             gradient = listOf(Color(0xFF8A6A35), Color(0xFFBC9453)),
             onClick = onOpenMedia
+        )
+
+        HomeEntryCard(
+            icon = Icons.Rounded.VideoLibrary,
+            title = "查看视频",
+            subtitle = "夸克下载视频加密，应用内安全播放",
+            badge = "共 $videoCount 个",
+            gradient = listOf(Color(0xFF234B4E), Color(0xFF3E726E)),
+            onClick = onOpenVideos
         )
 
         Spacer(Modifier.height(6.dp))
