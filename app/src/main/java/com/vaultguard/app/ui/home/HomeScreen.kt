@@ -53,7 +53,8 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            // 底部留出右下角「一键锁定」悬浮按钮的空间，避免遮挡说明文字
+            .padding(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 品牌区：墨蓝徽标 + 「私语」字标 + 暖金细线

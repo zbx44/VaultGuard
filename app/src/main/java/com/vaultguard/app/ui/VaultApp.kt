@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -162,6 +163,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
                             IconButton(onClick = { route = Route.Settings }) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "设置")
                             }
+                        }
+                        // 主页的一键锁定移到右下角悬浮按钮，便于右手单手操作；列表页保持顶栏锁定
+                        if (route == Route.List) {
                             IconButton(onClick = { viewModel.lock() }) {
                                 Icon(Icons.Rounded.Lock, contentDescription = "立即锁定")
                             }
@@ -172,8 +176,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            if (route == Route.List) {
-                FloatingActionButton(
+            when (route) {
+                Route.List -> FloatingActionButton(
                     onClick = { route = Route.Editor(null) },
                     shape = RoundedCornerShape(18.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -182,6 +186,16 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增条目")
                 }
+                Route.Home -> ExtendedFloatingActionButton(
+                    text = { Text("一键锁定", style = MaterialTheme.typography.labelLarge) },
+                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                    onClick = { viewModel.lock() },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
+                )
+                else -> Unit
             }
         }
     ) { padding ->
