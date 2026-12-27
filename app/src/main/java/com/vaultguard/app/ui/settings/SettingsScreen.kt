@@ -3,10 +3,8 @@ package com.vaultguard.app.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,19 +35,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.storage.SettingsStore
 import com.vaultguard.app.core.util.PasswordTools
-import com.vaultguard.app.ui.BiometricTier
 import com.vaultguard.app.ui.VaultUiState
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
-import com.vaultguard.app.ui.common.AppSwitch
-import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
 import com.vaultguard.app.ui.common.PasswordStrengthBar
 import com.vaultguard.app.ui.common.SectionCard
@@ -61,8 +55,6 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     state: VaultUiState,
-    onEnableBiometric: () -> Unit,
-    onDisableBiometric: () -> Unit,
     onAutoLockChange: (Int) -> Unit,
     onClipboardChange: (Int) -> Unit,
     onChangeMasterPassword: (CharArray, CharArray, (Boolean) -> Unit) -> Unit,
@@ -73,7 +65,6 @@ fun SettingsScreen(
     var oldPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
     var confirmPwd by remember { mutableStateOf("") }
-    var showDisableBioConfirm by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var importPwd by remember { mutableStateOf("") }
 
@@ -86,8 +77,8 @@ fun SettingsScreen(
     ) { uri -> if (uri != null) { pendingImportUri = uri; importPwd = "" } }
 
     val assessment = remember(newPwd) { PasswordTools.assessMasterPassword(newPwd) }
-    val canChangePwd = oldPwd.isNotEmpty() && newPwd.length >= 12 &&
-        assessment.level != PasswordTools.Strength.WEAK && newPwd == confirmPwd
+    val canChangePwd = oldPwd.isNotEmpty() &&
+        PasswordTools.isAcceptableMasterPassword(newPwd) && newPwd == confirmPwd
 
     Column(
         modifier = Modifier
@@ -124,63 +115,12 @@ fun SettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatusRow("已加密条目", "${state.items.size} 条")
             StatusRow("加密图片", "${state.mediaEntries.size} 张")
-            StatusRow(
-                label = "生物识别密钥",
-                value = if (state.biometricHardwareBacked) "Keystore 硬件保护" else "Keystore 保护"
-            )
+            StatusRow("解锁方式", "仅主密码")
             Text(
                 text = "磁盘仅存密文；主密码不存储、不上传、无法找回，请勿遗忘。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error
             )
-        }
-
-        SectionCard("指纹快捷解锁") {
-            Text(
-                text = "手机中已录入的任意一枚指纹均可解锁；根信任仍是主密码。新增或删除指纹、换机、重装系统后需重新用主密码开启。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "启用指纹快捷解锁",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                AppSwitch(
-                    checked = state.biometricEnabled,
-                    enabled = state.biometricSupported,
-                    onCheckedChange = { checked ->
-                        if (checked) onEnableBiometric() else showDisableBioConfirm = true
-                    }
-                )
-            }
-            Text(
-                text = when (state.biometricTier) {
-                    BiometricTier.STRONG -> "指纹能力：强生物识别（优先使用硬件绑定认证）"
-                    BiometricTier.WEAK -> "指纹能力：普通指纹（使用兼容认证，支持多指纹）"
-                    BiometricTier.NONE -> "当前设备无可用指纹，请使用主密码"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (state.biometricEnabled && state.biometricCompatMode) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = "当前为兼容模式：该机型在系统认证后仍拒绝硬件绑定密钥的使用，" +
-                            "因此每次打开仍需指纹验证，VMK 副本由设备安全区（Keystore）不可导出的密钥加密保存。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
         }
 
         SectionCard("自动锁定与剪贴板") {
@@ -211,7 +151,7 @@ fun SettingsScreen(
 
         SectionCard("修改主密码") {
             Text(
-                text = "修改主密码只重新封装密钥，所有条目密文无需重新加密，指纹快捷解锁仍然有效。",
+                text = "修改主密码只重新封装密钥，所有条目与图片密文无需重新加密。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -225,7 +165,7 @@ fun SettingsScreen(
             VaultTextField(
                 value = newPwd,
                 onValueChange = { newPwd = it },
-                label = "新主密码（至少 12 位）",
+                label = "新主密码（至少 6 位）",
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next)
             )
@@ -281,17 +221,6 @@ fun SettingsScreen(
             )
         }
         Spacer(Modifier.height(12.dp))
-    }
-
-    if (showDisableBioConfirm) {
-        ConfirmDialog(
-            title = "关闭指纹快捷解锁？",
-            message = "关闭后仅能使用主密码打开保险箱，并会删除本机 Keystore 中的指纹包装密钥。",
-            confirmText = "关闭",
-            danger = true,
-            onConfirm = { showDisableBioConfirm = false; onDisableBiometric() },
-            onDismiss = { showDisableBioConfirm = false }
-        )
     }
 
     pendingImportUri?.let { uri ->

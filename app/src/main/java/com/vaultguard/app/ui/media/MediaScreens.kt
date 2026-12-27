@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -236,7 +237,9 @@ private fun MediaThumbCell(
 fun MediaViewerScreen(
     entries: List<MediaEntry>,
     initialIndex: Int,
+    busy: Boolean,
     loadImage: suspend (String) -> ImageBitmap?,
+    onDownload: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
     onToggleDirection: (Boolean) -> Unit,
     vertical: Boolean
@@ -312,31 +315,70 @@ fun MediaViewerScreen(
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp)
                     ) {
                         Text(
                             text = if (vertical) "改为左右滑动" else "改为上下滑动",
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { onDownload(current) },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (busy) "保存中" else "下载",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = { onDelete(current) },
+                        enabled = !busy,
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, Color(0xFFFF9A93).copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9A93)),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFFFF9A93),
+                            disabledContentColor = Color(0xFFFF9A93).copy(alpha = 0.45f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Delete,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("删除", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "删除",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

@@ -1,6 +1,5 @@
 package com.vaultguard.app.core.crypto
 
-import java.security.Key
 import java.util.Base64
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -38,50 +37,6 @@ object AesGcmCipher {
         cipher.updateAAD(aad)
         return cipher.doFinal(blob.ciphertext.fromBase64())
     }
-
-    /** 初始化一个等待 BiometricPrompt 授权的 Cipher（可传入 Android Keystore 密钥） */
-    fun initDecryptCipher(key: Key, iv: ByteArray, aad: ByteArray): Cipher {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            key,
-            GCMParameterSpec(CryptoConstants.GCM_TAG_BITS, iv)
-        )
-        cipher.updateAAD(aad)
-        return cipher
-    }
-
-    fun initEncryptCipher(key: Key, aad: ByteArray): Cipher {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        cipher.updateAAD(aad)
-        return cipher
-    }
-
-    fun finishDecrypt(cipher: Cipher, blob: SealedBlob): ByteArray =
-        cipher.doFinal(blob.ciphertext.fromBase64())
-
-    /**
-     * 完成加密。IV 由调用方在 init 时捕获传入，不再依赖认证回调后的 cipher.iv
-     * （部分华为/鸿蒙系统在 BiometricPrompt 返回的 Cipher 上取不到 IV）。
-     */
-    fun finishEncrypt(cipher: Cipher, plaintext: ByteArray, iv: ByteArray): SealedBlob {
-        val ciphertext = cipher.doFinal(plaintext)
-        return SealedBlob(iv.toBase64(), ciphertext.toBase64())
-    }
-
-    /** 使用指定密钥与 IV 直接解密（兼容模式下由 Keystore 密钥直接解开 VMK 副本） */
-    fun decryptRaw(key: Key, iv: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            key,
-            GCMParameterSpec(CryptoConstants.GCM_TAG_BITS, iv)
-        )
-        cipher.updateAAD(aad)
-        return cipher.doFinal(ciphertext)
-    }
-
 }
 
 fun ByteArray.toBase64(): String = Base64.getEncoder().encodeToString(this)

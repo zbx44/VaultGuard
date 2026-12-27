@@ -4,7 +4,8 @@
 
 - 语言：Kotlin + Jetpack Compose（Material 3）
 - 最低系统：Android 9（API 28），目标 Android 15（API 35）
-- 权限：仅 `USE_BIOMETRIC` 与相册读取（Android 13+ 为 `READ_MEDIA_IMAGES`），**不申请网络权限**
+- 解锁方式：**仅主密码**（至少 6 位），不提供指纹或其他生物识别解锁
+- 权限：仅相册读取（Android 13+ 为 `READ_MEDIA_IMAGES`，旧系统为 `READ_EXTERNAL_STORAGE`）与 Android 9 保存图片所需的 `WRITE_EXTERNAL_STORAGE`（`maxSdkVersion=28`），**不申请网络权限**
 
 ## 安全模型（信封加密）
 
@@ -15,17 +16,17 @@
 
 - **主密码不存储**：只在解锁瞬间参与派生，输错 5 次起指数退避锁定（30s → 2min → 10min → 30min）。
 - **磁盘只有密文**：`vault.enc.json` 中不含标题、账号、密码、类型等任何明文，条目 ID 为随机 UUID；GCM 认证标签可检测任何篡改或密文调包。
-- **指纹是便捷层，不是根信任**：通过 Android Keystore 包装一份 VMK 副本；严格模式（强生物识别，每次使用都需指纹授权）优先，部分机型不支持时自动降级为兼容模式（Keystore 不可导出密钥保护，每次解锁仍需指纹验证）。换机、重装或系统指纹变更后必须用主密码恢复。
+- **仅主密码解锁**：不保存指纹模板，也不保留任何生物识别包装密钥。升级前开启过指纹的旧保险箱，首次用主密码解锁后会自动清除遗留的 Keystore 包装密钥与密文中的旧指纹字段，旧主密码仍然有效。
 - **附加防护**：`FLAG_SECURE` 禁止截屏与最近任务预览、`allowBackup=false` 禁止云备份与设备迁移、后台超时自动锁定并清空内存密钥、复制密码后定时清空剪贴板。
-- **加密图片**：相册多选（不限张数）→ 逐张用 VMK + 独立 IV + 绑定图片 ID 的 AAD 加密后存入私有目录 `filesDir/vault/media/<UUID>.enc`，图片索引同样加密；加密成功后再请求系统删除相册原图（Android 11+ 由系统弹确认框）。App 内提供缩略图网格与全屏查看，支持双指缩放、拖动、双击缩放、左右/上下滑动切换。
+- **加密图片**：相册多选（不限张数）→ 逐张用 VMK + 独立 IV + 绑定图片 ID 的 AAD 加密后存入私有目录 `filesDir/vault/media/<UUID>.enc`，图片索引同样加密；加密成功后再请求系统删除相册原图（Android 11+ 由系统弹确认框）。App 内提供缩略图网格与全屏查看，支持双指缩放、拖动、双击缩放、左右/上下滑动切换；全屏页可点「下载」把图片无损保存回系统相册 `Pictures/私语`，用于恢复或导出。
 - **换机迁移**：导出的 `.vault` 文件整体仍是密文（含图片密文），导入时输入原主密码即可。
 
 ## 功能
 
-- 解锁：创建主密码（含强度评估）、主密码解锁、指纹快捷解锁、失败退避锁定
+- 解锁：创建主密码（至少 6 位，强度评估仅作提示）、主密码解锁、失败退避锁定
 - 条目类型：账号密码、银行卡、身份信息、动态口令（RFC 6238，实时验证码与倒计时）、自定义字段
 - 工具：安全密码生成器（`SecureRandom`，无取模偏差）
-- 设置：修改主密码（仅重封装 VMK，不重加密条目）、指纹开关、自动锁定与剪贴板清空策略、加密导出/导入
+- 设置：修改主密码（至少 6 位，仅重封装 VMK，不重加密条目）、自动锁定与剪贴板清空策略、加密导出/导入
 
 ## 项目结构
 
@@ -33,7 +34,7 @@
 app/src/main/java/com/vaultguard/app/
 ├── AppContainer.kt              # 手动依赖注入容器，扩展新模块在此注册
 ├── core/
-│   ├── crypto/                  # PBKDF2 派生、AES-GCM、信封结构、Keystore 生物识别、媒体加密
+│   ├── crypto/                  # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密
 │   ├── model/                   # VaultItem、EncryptedMedia 等数据模型
 │   ├── storage/                 # 原子密文存储、设置、加密媒体存储、相册适配、导入导出、同步适配器扩展点
 │   └── util/                    # 密码生成器、TOTP 生成器
@@ -54,7 +55,7 @@ app/src/main/java/com/vaultguard/app/
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 
-# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 3.0 MB）
+# 编译正式版（R8 混淆 + 资源收缩 + 正式签名，约 2.4 MB）
 ./gradlew assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```

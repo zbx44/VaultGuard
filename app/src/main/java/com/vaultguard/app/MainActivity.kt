@@ -2,16 +2,16 @@ package com.vaultguard.app
 
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.vaultguard.app.ui.VaultApp
 import com.vaultguard.app.ui.VaultViewModel
 import com.vaultguard.app.ui.theme.VaultGuardTheme
 
-class MainActivity : FragmentActivity() {
+class MainActivity : ComponentActivity() {
     private val viewModel: VaultViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {

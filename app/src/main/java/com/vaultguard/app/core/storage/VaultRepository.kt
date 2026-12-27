@@ -2,9 +2,6 @@ package com.vaultguard.app.core.storage
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import com.vaultguard.app.core.crypto.BiometricEncryptSetup
-import com.vaultguard.app.core.crypto.BiometricWrapMode
 import com.vaultguard.app.core.crypto.CryptoConstants
 import com.vaultguard.app.core.crypto.MediaCrypto
 import com.vaultguard.app.core.crypto.VaultCryptoService
@@ -20,7 +17,6 @@ import com.vaultguard.app.core.model.VaultItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import javax.crypto.Cipher
 
 sealed interface UnlockResult {
     data object Success : UnlockResult
@@ -35,9 +31,6 @@ sealed interface ImportResult {
     data object InvalidFormat : ImportResult
     data class Error(val message: String) : ImportResult
 }
-
-/** 开启指纹的结果；detail 携带真实异常摘要，便于定位机型兼容问题 */
-data class BiometricEnableOutcome(val ok: Boolean, val detail: String? = null)
 
 /** 批量加密相册图片的结果；仅成功加密的 URI 才交给系统删除 */
 data class MediaAddOutcome(
@@ -61,14 +54,10 @@ class VaultRepository(
     val isUnlocked: Boolean get() = session?.isLocked == false
     val autoLockSeconds: Int get() = settings.autoLockSeconds
     val clipboardClearSeconds: Int get() = settings.clipboardClearSeconds
-    val biometricsHardwareBacked: Boolean get() = crypto.isBiometricHardwareBacked()
 
     fun items(): List<VaultItem> = session?.items?.toList() ?: emptyList()
 
     fun findItem(id: String): VaultItem? = session?.find(id)
-
-    suspend fun isBiometricEnabled(): Boolean =
-        currentFile().biometricWrappedMasterKey != null
 
     private suspend fun currentFile(): VaultFile =
         cachedFile ?: store.read()?.also { cachedFile = it } ?: error("保险箱尚未初始化")
@@ -113,83 +102,6 @@ class VaultRepository(
         cachedFile = file.copy(failedAttempts = attempts, lockedUntil = until)
         runCatching { store.write(cachedFile!!) }
         return if (lockout > 0L) UnlockResult.LockedOut(lockout) else UnlockResult.WrongPassword
-    }
-
-    suspend fun prepareBiometricUnlock(): VaultCryptoService.BiometricUnlockPlan {
-        val file = currentFile()
-        cachedFile = file
-        return crypto.prepareBiometricUnlock(file)
-    }
-
-    suspend fun finishBiometricUnlock(cipher: Cipher?): UnlockResult {
-        val file = currentFile()
-        return try {
-            crypto.completeBiometricUnlock(cipher, file).fold(
-                onSuccess = { unlocked ->
-                    session?.lock()
-                    session = unlocked
-                    cachedFile = file.copy(failedAttempts = 0, lockedUntil = 0L)
-                    store.write(cachedFile!!)
-                    UnlockResult.Success
-                },
-                onFailure = { UnlockResult.Error("指纹数据校验失败，请使用主密码解锁") }
-            )
-        } catch (t: Exception) {
-            UnlockResult.Error(t.message ?: "指纹解锁失败")
-        }
-    }
-
-    fun prepareBiometricEnable(strong: Boolean, mode: BiometricWrapMode): BiometricEncryptSetup =
-        crypto.prepareBiometricEnable(strong, mode)
-
-    suspend fun finishBiometricEnable(
-        setup: BiometricEncryptSetup,
-        authCipher: Cipher?
-    ): BiometricEnableOutcome {
-        val active = session ?: return BiometricEnableOutcome(false, "保险箱已锁定，请重新解锁后再开启")
-        return try {
-            val wrapped = crypto.completeBiometricEnable(setup, authCipher, active)
-            val updated = currentFile().copy(
-                biometricWrappedMasterKey = wrapped,
-                biometricMode = setup.mode.storageValue,
-                updatedAt = System.currentTimeMillis()
-            )
-            cachedFile = updated
-            store.write(updated)
-            BiometricEnableOutcome(true)
-        } catch (t: Throwable) {
-            BiometricEnableOutcome(false, describeError(t))
-        }
-    }
-
-    private fun describeError(t: Throwable): String {
-        var cur: Throwable? = t
-        var guard = 0
-        while (cur?.cause != null && cur.cause !== cur && guard < 8) {
-            cur = cur.cause
-            guard++
-        }
-        val name = cur?.javaClass?.simpleName.orEmpty()
-        val msg = cur?.message?.take(100).orEmpty()
-        return listOf(name, msg).filter { it.isNotBlank() }.joinToString(": ").ifBlank { "未知错误" }
-    }
-
-    /** 当前指纹是否运行在兼容模式（设置页展示用） */
-    suspend fun isBiometricCompatMode(): Boolean {
-        val file = currentFile()
-        return file.biometricWrappedMasterKey != null &&
-            BiometricWrapMode.fromStorage(file.biometricMode) == BiometricWrapMode.COMPAT
-    }
-
-    suspend fun disableBiometrics() {
-        crypto.deleteBiometricKey()
-        val updated = currentFile().copy(
-            biometricWrappedMasterKey = null,
-            biometricMode = null,
-            updatedAt = System.currentTimeMillis()
-        )
-        cachedFile = updated
-        store.write(updated)
     }
 
     suspend fun addItem(item: VaultItem): VaultItem {
@@ -336,11 +248,8 @@ class VaultRepository(
 
         session?.lock()
         session = null
-        // 旧设备的生物识别包装密钥在新设备上不可用，必须清除
-        crypto.deleteBiometricKey()
+        // 旧版本的指纹包装字段会被序列化器忽略，导入时不再保留
         val clean = imported.copy(
-            biometricWrappedMasterKey = null,
-            biometricMode = null,
             mediaArchives = null,
             failedAttempts = 0,
             lockedUntil = 0L,

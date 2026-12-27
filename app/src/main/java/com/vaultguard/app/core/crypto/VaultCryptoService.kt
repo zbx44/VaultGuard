@@ -3,7 +3,6 @@ package com.vaultguard.app.core.crypto
 import com.vaultguard.app.core.model.VaultItem
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import javax.crypto.Cipher
 
 /**
  * 信封加密（Envelope Encryption）核心：
@@ -11,14 +10,11 @@ import javax.crypto.Cipher
  *  主密码 --PBKDF2-HMAC-SHA256(600k, salt)--> KEK --AES-256-GCM--> wrappedVMK
  *  随机 VMK(32B) --AES-256-GCM(每条独立 IV + AAD)--> 条目密文
  *
- * 主密码不落盘；换主密码只需重新封装 VMK，无需重加密所有条目；
+ * 主密码是唯一解锁凭据且不落盘；换主密码只需重新封装 VMK，无需重加密所有条目；
  * 换机导入只需同一个主密码即可解开 VMK。
  */
-class VaultCryptoService(
-    private val biometric: BiometricKeyManager
-) {
+class VaultCryptoService {
     private val masterKeyAad = CryptoConstants.AAD_MASTER_KEY.toByteArray(Charsets.UTF_8)
-    private val biometricAad = CryptoConstants.AAD_BIOMETRIC_KEY.toByteArray(Charsets.UTF_8)
 
     fun createVault(password: CharArray): VaultFile {
         val salt = AesGcmCipher.randomBytes(CryptoConstants.SALT_BYTES)
@@ -60,90 +56,7 @@ class VaultCryptoService(
         }
     }
 
-    /** 指纹解锁准备结果：严格模式需要 CryptoObject 授权，兼容模式只需指纹验证 */
-    sealed interface BiometricUnlockPlan {
-        data class AuthBound(val cipher: Cipher) : BiometricUnlockPlan
-        data class Compat(val wrapped: SealedBlob) : BiometricUnlockPlan
-        data object Unavailable : BiometricUnlockPlan
-    }
-
-    /** 根据密文文件与当前密钥状态判断指纹解锁该走哪种流程 */
-    fun prepareBiometricUnlock(file: VaultFile): BiometricUnlockPlan {
-        val wrapped = file.biometricWrappedMasterKey ?: return BiometricUnlockPlan.Unavailable
-        if (!biometric.hasKey()) return BiometricUnlockPlan.Unavailable
-        return when (BiometricWrapMode.fromStorage(file.biometricMode)) {
-            BiometricWrapMode.COMPAT -> BiometricUnlockPlan.Compat(wrapped)
-            BiometricWrapMode.AUTH_BOUND -> {
-                val cipher = try {
-                    biometric.prepareDecryptCipher(wrapped.iv.fromBase64())
-                } catch (_: Exception) {
-                    return BiometricUnlockPlan.Unavailable
-                }
-                BiometricUnlockPlan.AuthBound(cipher)
-            }
-        }
-    }
-
-    /** 完成指纹解锁；严格模式使用认证回调返回的 Cipher，兼容模式直接用 Keystore 密钥解密 */
-    fun completeBiometricUnlock(cipher: Cipher?, file: VaultFile): Result<VaultSession> {
-        val wrapped = file.biometricWrappedMasterKey
-            ?: return Result.failure(IllegalStateException("指纹解锁尚未开启"))
-        return try {
-            val vmk = when (BiometricWrapMode.fromStorage(file.biometricMode)) {
-                BiometricWrapMode.COMPAT ->
-                    biometric.decryptCompat(wrapped.iv.fromBase64(), wrapped.ciphertext.fromBase64())
-                BiometricWrapMode.AUTH_BOUND -> {
-                    val activeCipher = cipher
-                        ?: return Result.failure(IllegalStateException("缺少已授权的指纹 Cipher"))
-                    AesGcmCipher.finishDecrypt(activeCipher, wrapped)
-                }
-            }
-            val session = try {
-                VaultSession(vmk, openItems(file.items, vmk).toMutableList())
-            } catch (t: Throwable) {
-                vmk.wipe()
-                throw t
-            }
-            Result.success(session)
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
-    }
-
-    fun prepareBiometricEnable(strong: Boolean, mode: BiometricWrapMode): BiometricEncryptSetup =
-        biometric.prepareEnable(strong, mode)
-
-    /**
-     * 完成指纹开启：使用预先捕获的 IV 加密 VMK 副本。
-     * 严格模式使用认证回调返回的 Cipher（若不同实例则读取其自身 IV）；
-     * 兼容模式立即回读校验，保证保存后的密文一定能被同一把硬件密钥解开。
-     */
-    fun completeBiometricEnable(
-        setup: BiometricEncryptSetup,
-        authCipher: Cipher?,
-        session: VaultSession
-    ): SealedBlob {
-        val activeCipher = authCipher ?: setup.cipher
-        val iv = if (activeCipher === setup.cipher) {
-            setup.iv
-        } else {
-            runCatching { activeCipher.iv }.getOrNull() ?: setup.iv
-        }
-        val blob = AesGcmCipher.finishEncrypt(activeCipher, session.masterKey, iv)
-        if (setup.mode == BiometricWrapMode.COMPAT) {
-            val check = biometric.decryptCompat(iv, blob.ciphertext.fromBase64())
-            val matches = check.contentEquals(session.masterKey)
-            check.wipe()
-            check(matches) { "密钥回读校验不一致" }
-        }
-        return blob
-    }
-
-    fun deleteBiometricKey() = biometric.deleteKey()
-
-    fun isBiometricHardwareBacked(): Boolean = biometric.isHardwareBacked()
-
-    /** 修改主密码：VMK 不变，只换 salt/KEK 并重封装；生物识别包装保持有效 */
+    /** 修改主密码：VMK 不变，只换 salt/KEK 并重封装 */
     fun changeMasterPassword(
         oldPassword: CharArray,
         newPassword: CharArray,

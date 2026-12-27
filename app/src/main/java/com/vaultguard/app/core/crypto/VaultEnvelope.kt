@@ -31,9 +31,6 @@ data class VaultFile(
     val version: Int = CryptoConstants.VAULT_VERSION,
     val kdf: KdfParams,
     val wrappedMasterKey: SealedBlob,
-    val biometricWrappedMasterKey: SealedBlob? = null,
-    /** 指纹包装模式："auth_bound"（严格，CryptoObject 绑定）或 "compat"（兼容）；null 视为严格模式 */
-    val biometricMode: String? = null,
     val items: List<SealedItem> = emptyList(),
     /** VMK 加密后的图片索引；为 null 表示尚未使用过加密图片功能 */
     val sealedMediaIndex: SealedBlob? = null,

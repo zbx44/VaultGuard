@@ -1,6 +1,8 @@
 package com.vaultguard.app.ui
 
+import android.Manifest
 import android.app.Activity
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
@@ -38,9 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
-import androidx.fragment.app.FragmentActivity
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.home.HomeScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
@@ -87,7 +89,7 @@ private fun Route.title(): String = when (this) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
+fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     val state by viewModel.uiState.collectAsState()
     var route by remember { mutableStateOf<Route>(if (state.unlocked) Route.Home else Route.Unlock) }
     var verticalPager by remember { mutableStateOf(false) }
@@ -113,6 +115,19 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
     val deleteLauncher: ActivityResultLauncher<IntentSenderRequest> =
         rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             viewModel.onAlbumDeleteResult(result.resultCode == Activity.RESULT_OK)
+        }
+
+    // Android 9 保存到公共相册需要写权限；Android 10+ 走 MediaStore 无需申请
+    var pendingDownload by remember { mutableStateOf<MediaEntry?>(null) }
+    val writePermissionLauncher: ActivityResultLauncher<String> =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val target = pendingDownload
+            pendingDownload = null
+            if (granted && target != null) {
+                viewModel.downloadMediaImage(activity, target)
+            } else if (!granted) {
+                viewModel.showToast("未授予存储权限，无法保存到系统相册")
+            }
         }
 
     val view = LocalView.current
@@ -210,12 +225,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
                 Route.Unlock -> UnlockScreen(
                     isSetup = !state.initialized,
                     busy = state.busy,
-                    biometricEnabled = state.biometricEnabled,
-                    biometricSupported = state.biometricSupported,
                     lockedOutUntil = state.lockedOutUntil,
                     onCreate = { pwd -> viewModel.createVault(pwd) { ok -> if (ok) route = Route.Home } },
-                    onUnlock = { pwd -> viewModel.unlockWithPassword(pwd) { ok -> if (ok) route = Route.Home } },
-                    onBiometric = { viewModel.unlockWithBiometric(activity) }
+                    onUnlock = { pwd -> viewModel.unlockWithPassword(pwd) { ok -> if (ok) route = Route.Home } }
                 )
 
                 Route.Home -> HomeScreen(
@@ -253,7 +265,16 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
                 is Route.MediaViewer -> MediaViewerScreen(
                     entries = state.mediaEntries,
                     initialIndex = current.index,
+                    busy = state.busy,
                     loadImage = { id -> viewModel.loadImage(id, thumbnail = false) },
+                    onDownload = { entry ->
+                        if (MediaAlbumService.hasGalleryWritePermission(activity)) {
+                            viewModel.downloadMediaImage(activity, entry)
+                        } else {
+                            pendingDownload = entry
+                            writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        }
+                    },
                     onDelete = { pendingMediaDelete = it },
                     onToggleDirection = { verticalPager = it },
                     vertical = verticalPager
@@ -282,8 +303,6 @@ fun VaultApp(viewModel: VaultViewModel, activity: FragmentActivity) {
 
                 Route.Settings -> SettingsScreen(
                     state = state,
-                    onEnableBiometric = { viewModel.enableBiometric(activity) },
-                    onDisableBiometric = { viewModel.disableBiometric() },
                     onAutoLockChange = { viewModel.setAutoLock(it) },
                     onClipboardChange = { viewModel.setClipboardClear(it) },
                     onChangeMasterPassword = { old, new, done ->

@@ -4,16 +4,24 @@ import android.Manifest
 import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 系统相册读取与删除的适配层。
@@ -28,7 +36,15 @@ data class AlbumImage(
     val sizeBytes: Long
 )
 
+sealed interface GallerySaveResult {
+    data class Success(val uri: Uri, val name: String) : GallerySaveResult
+    data object PermissionRequired : GallerySaveResult
+    data class Failure(val message: String) : GallerySaveResult
+}
+
 object MediaAlbumService {
+    private const val GALLERY_ALBUM_NAME = "私语"
+
     fun requiredReadPermission(): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
@@ -39,6 +55,134 @@ object MediaAlbumService {
     fun hasReadPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, requiredReadPermission()) ==
             PackageManager.PERMISSION_GRANTED
+
+    /** Android 9 及以下写公共相册需要 WRITE_EXTERNAL_STORAGE；Android 10+ 走 MediaStore 无需权限 */
+    fun hasGalleryWritePermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT > Build.VERSION_CODES.P ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 把解密后的图片写回系统相册的 Pictures/私语 目录。
+     * 写入的是原始文件字节（无损、保留原格式），不经过有损重编码。
+     */
+    suspend fun saveImageToGallery(
+        context: Context,
+        displayName: String?,
+        mimeType: String?,
+        bytes: ByteArray
+    ): GallerySaveResult = withContext(Dispatchers.IO) {
+        if (!hasGalleryWritePermission(context)) return@withContext GallerySaveResult.PermissionRequired
+        val safeMime = mimeType
+            ?.lowercase(Locale.US)
+            ?.takeIf { it.startsWith("image/") && it.length > "image/".length }
+            ?: "image/jpeg"
+        val baseName = buildGalleryFileName(displayName, safeMime)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveScoped(context, baseName, safeMime, bytes)
+            } else {
+                saveLegacy(context, baseName, safeMime, bytes)
+            }
+        }.fold(
+            onSuccess = { GallerySaveResult.Success(it.uri, it.name) },
+            onFailure = { GallerySaveResult.Failure(it.message ?: "写入相册失败") }
+        )
+    }
+
+    private data class SavedImage(val uri: Uri, val name: String)
+
+    private fun saveScoped(
+        context: Context,
+        name: String,
+        mime: String,
+        bytes: ByteArray
+    ): SavedImage {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_PICTURES}${File.separator}${GALLERY_ALBUM_NAME}"
+            )
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("系统相册拒绝写入")
+        try {
+            val stream = resolver.openOutputStream(uri) ?: error("无法打开相册输出流")
+            stream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            val completed = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, completed, null, null)
+            return SavedImage(uri, name)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveLegacy(
+        context: Context,
+        name: String,
+        mime: String,
+        bytes: ByteArray
+    ): SavedImage {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            GALLERY_ALBUM_NAME
+        )
+        if (!dir.exists() && !dir.mkdirs()) error("无法创建相册目录")
+        val file = uniqueFile(dir, name)
+        FileOutputStream(file).use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
+        return SavedImage(Uri.fromFile(file), file.name)
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${base}_$index$ext")
+            index++
+        }
+        return candidate
+    }
+
+    private fun buildGalleryFileName(displayName: String?, mime: String): String {
+        val clean = displayName.orEmpty()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trim('.')
+            .take(80)
+        var name = clean.ifBlank {
+            "siyu_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.${extensionFor(mime)}"
+        }
+        if (!name.contains('.')) name += ".${extensionFor(mime)}"
+        return name
+    }
+
+    private fun extensionFor(mime: String): String = when (mime) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/bmp" -> "bmp"
+        "image/heic", "image/heif" -> "heic"
+        else -> "jpg"
+    }
 
     suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {

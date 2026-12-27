@@ -8,6 +8,7 @@ import com.vaultguard.app.core.util.PasswordTools
 import com.vaultguard.app.core.util.TotpGenerator
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -92,6 +93,35 @@ class CryptoCoreTest {
             PasswordTools.Strength.STRONG,
             PasswordTools.assessMasterPassword("K7#mQ2!vX9@pL4&nR8wZ").level
         )
+    }
+
+    @Test
+    fun masterPasswordOnlyNeedsSixCharacters() {
+        assertTrue(PasswordTools.isAcceptableMasterPassword("123456"))
+        assertTrue(PasswordTools.isAcceptableMasterPassword("abcdef"))
+        assertTrue(PasswordTools.isAcceptableMasterPassword("K7#mQ2!vX9@pL4&nR8wZ"))
+        assertFalse(PasswordTools.isAcceptableMasterPassword(""))
+        assertFalse(PasswordTools.isAcceptableMasterPassword("12345"))
+        assertFalse(PasswordTools.isAcceptableMasterPassword("abcde"))
+        // 6 位纯数字虽然偏弱，但按新规则允许创建；强度提示仍保留
+        assertEquals(PasswordTools.Strength.WEAK, PasswordTools.assessMasterPassword("123456").level)
+        assertTrue(PasswordTools.assessMasterPassword("abc123").hint.isNotBlank())
+    }
+
+    @Test
+    fun legacyBiometricFieldsAreIgnoredAndDropped() {
+        val legacy = """
+            {"format":"vaultguard.encrypted.v1","version":1,
+             "kdf":{"algorithm":"PBKDF2WithHmacSHA256","iterations":600000,"salt":"AAAA"},
+             "wrappedMasterKey":{"iv":"AAAA","ciphertext":"AAAA"},
+             "biometricWrappedMasterKey":{"iv":"AAAA","ciphertext":"AAAA"},
+             "biometricMode":"compat","items":[],"failedAttempts":0,"lockedUntil":0,"updatedAt":1}
+        """.trimIndent()
+        val parsed = VaultFile.fromJson(legacy)
+        assertEquals(0, parsed.items.size)
+        val rewritten = VaultFile.toJson(parsed)
+        assertFalse(rewritten.contains("biometric"))
+        assertEquals(parsed, VaultFile.fromJson(rewritten))
     }
 
     @Test

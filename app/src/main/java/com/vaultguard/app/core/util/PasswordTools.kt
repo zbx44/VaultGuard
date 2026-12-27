@@ -26,6 +26,9 @@ private fun secureIndex(bound: Int): Int {
 }
 
 object PasswordTools {
+    /** 主密码的最低长度要求 */
+    const val MIN_MASTER_PASSWORD_LENGTH = 6
+
     private const val UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     private const val LOWER = "abcdefghijklmnopqrstuvwxyz"
     private const val DIGITS = "0123456789"
@@ -60,10 +63,14 @@ object PasswordTools {
     private fun String.filterOut(exclude: Boolean): String =
         if (exclude) filter { it !in AMBIGUOUS } else this
 
-    /** 主密码强度评估：长度优先，给出明确改进建议 */
+    /** 是否满足主密码最低长度（6 位） */
+    fun isAcceptableMasterPassword(password: CharSequence): Boolean =
+        password.length >= MIN_MASTER_PASSWORD_LENGTH
+
+    /** 主密码强度评估：仅作提示，不阻止创建；长度优先，给出明确改进建议 */
     fun assessMasterPassword(password: String): StrengthAssessment {
-        if (password.length < 12) {
-            return StrengthAssessment(Strength.WEAK, "主密码至少需要 12 位")
+        if (!isAcceptableMasterPassword(password)) {
+            return StrengthAssessment(Strength.WEAK, "主密码至少需要 $MIN_MASTER_PASSWORD_LENGTH 位")
         }
         val classes = listOf(
             Regex("[a-z]"), Regex("[A-Z]"), Regex("[0-9]"), Regex("[^a-zA-Z0-9]")
@@ -76,7 +83,7 @@ object PasswordTools {
             common || repeated -> StrengthAssessment(Strength.WEAK, "包含常见词或连续重复字符，请更换")
             entropy >= 90 && classes == 4 -> StrengthAssessment(Strength.STRONG, "强度高，适合作为主密码")
             entropy >= 65 -> StrengthAssessment(Strength.MEDIUM, "可用，建议加入更多字符类型或增加长度")
-            else -> StrengthAssessment(Strength.WEAK, "建议至少 14 位并混合大小写、数字与符号")
+            else -> StrengthAssessment(Strength.WEAK, "建议增加长度并混合大小写、数字与符号")
         }
     }
 

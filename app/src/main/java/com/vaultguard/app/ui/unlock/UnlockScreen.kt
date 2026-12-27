@@ -1,6 +1,5 @@
 package com.vaultguard.app.ui.unlock
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -31,7 +29,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -71,12 +68,9 @@ private val OnDarkMuted = Color.White.copy(alpha = 0.68f)
 fun UnlockScreen(
     isSetup: Boolean,
     busy: Boolean,
-    biometricEnabled: Boolean,
-    biometricSupported: Boolean,
     lockedOutUntil: Long,
     onCreate: (CharArray) -> Unit,
-    onUnlock: (CharArray) -> Unit,
-    onBiometric: () -> Unit
+    onUnlock: (CharArray) -> Unit
 ) {
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
@@ -95,7 +89,7 @@ fun UnlockScreen(
     val isLockedOut = remainingSeconds > 0
     val assessment = remember(password) { PasswordTools.assessMasterPassword(password) }
     val canSubmit = !busy && !isLockedOut && password.isNotEmpty() &&
-        (!isSetup || (assessment.level != PasswordTools.Strength.WEAK && password == confirm))
+        (!isSetup || (PasswordTools.isAcceptableMasterPassword(password) && password == confirm))
 
     Box(
         modifier = Modifier
@@ -179,7 +173,7 @@ fun UnlockScreen(
                 DarkField(
                     value = password,
                     onValueChange = { password = it },
-                    label = if (isSetup) "设置主密码（至少 12 位）" else "主密码",
+                    label = if (isSetup) "设置主密码（至少 6 位）" else "主密码",
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -249,27 +243,6 @@ fun UnlockScreen(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp
                     )
-                }
-                if (!isSetup && biometricEnabled && biometricSupported && !isLockedOut) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onBiometric,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Fingerprint,
-                            contentDescription = null,
-                            tint = BrandColors.Gold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("指纹快捷解锁", style = MaterialTheme.typography.labelLarge)
-                    }
                 }
             }
 
