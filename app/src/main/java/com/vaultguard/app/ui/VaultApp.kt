@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -244,8 +243,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "设置")
                             }
                         }
-                        // 主页的一键锁定移到右下角悬浮按钮，便于右手单手操作；列表页保持顶栏锁定
-                        if (route == Route.List) {
+                        // 主页与列表页的立即锁定都放在顶栏，避免悬浮按钮遮挡聊天输入框/发送按钮
+                        if (route == Route.Home || route == Route.List) {
                             IconButton(onClick = { viewModel.lock() }) {
                                 Icon(Icons.Rounded.Lock, contentDescription = "立即锁定")
                             }
@@ -266,15 +265,6 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增条目")
                 }
-                Route.Home -> ExtendedFloatingActionButton(
-                    text = { Text("一键锁定", style = MaterialTheme.typography.labelLarge) },
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                    onClick = { viewModel.lock() },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
-                )
                 else -> Unit
             }
         }
