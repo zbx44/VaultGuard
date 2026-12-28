@@ -118,7 +118,9 @@ fun ChatScreen(
     onOpenItems: () -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
-    onOpenTrash: () -> Unit
+    onOpenTrash: () -> Unit,
+    aiAvailable: Boolean = true,
+    aiUnavailableReason: String? = null
 ) {
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -184,7 +186,19 @@ fun ChatScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            PillBadge(text = "离线运行")
+            PillBadge(
+                text = if (aiAvailable) "离线运行" else "AI 不可用",
+                container = if (aiAvailable) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                },
+                content = if (aiAvailable) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                }
+            )
         }
 
         LazyColumn(
@@ -197,6 +211,31 @@ fun ChatScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (!aiAvailable) {
+                item(key = "ai_unavailable") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "本地 AI 当前不可用",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = "原因：${aiUnavailableReason ?: "性能自检未通过"}。" +
+                                    "已切换为规则兜底，AI 对话与图片识别入口已关闭；请使用下方入口手动查找，" +
+                                    "或到「设置 → 本地 AI 性能自检」重新检测。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
             if (state.messages.isEmpty()) {
                 item(key = "welcome") {
                     Surface(
@@ -261,6 +300,7 @@ fun ChatScreen(
             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
         }
 
+        if (aiAvailable) {
         // 已选图片预览（发送前可移除）
         state.attachment?.let { attachment ->
             Row(
@@ -294,7 +334,7 @@ fun ChatScreen(
             }
         }
 
-        // 输入框（左侧「+」选择照片/拍照，右侧发送）
+        // 输入框（左侧「+」选择照片/拍照，右侧发送）；本地 AI 不可用时关闭入口
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -380,6 +420,7 @@ fun ChatScreen(
                     }
                 )
             }
+        }
         }
     }
 

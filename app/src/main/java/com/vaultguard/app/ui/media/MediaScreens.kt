@@ -87,7 +87,8 @@ fun MediaGalleryScreen(
     onDelete: (MediaEntry) -> Unit,
     onScanDuplicates: () -> Unit,
     onAnalyzeAll: () -> Unit,
-    onOrganize: () -> Unit
+    onOrganize: () -> Unit,
+    aiAvailable: Boolean = true
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -142,9 +143,9 @@ fun MediaGalleryScreen(
                         modifier = Modifier.weight(1f)
                     )
                     AppOutlinedButton(
-                        text = "AI 分析图片",
+                        text = if (aiAvailable) "AI 分析图片" else "AI 分析图片（AI 不可用）",
                         onClick = onAnalyzeAll,
-                        enabled = !busy && entries.isNotEmpty(),
+                        enabled = !busy && entries.isNotEmpty() && aiAvailable,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -438,7 +439,8 @@ fun NoteViewerScreen(
     loadImage: suspend (String) -> ImageBitmap?,
     onDownload: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
-    onAiDescribe: (MediaEntry) -> Unit
+    onAiDescribe: (MediaEntry) -> Unit,
+    aiAvailable: Boolean = true
 ) {
     if (entries.isEmpty()) return
     val start = initialIndex.coerceIn(0, entries.lastIndex)
@@ -511,7 +513,7 @@ fun NoteViewerScreen(
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = { onAiDescribe(current) },
-                    enabled = !busy,
+                    enabled = !busy && aiAvailable,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp),
@@ -530,7 +532,11 @@ fun NoteViewerScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (current.aiCaption.isBlank()) "AI 识别这张图片" else "重新 AI 识别",
+                        text = when {
+                            !aiAvailable -> "AI 不可用（请在设置重新检测）"
+                            current.aiCaption.isBlank() -> "AI 识别这张图片"
+                            else -> "重新 AI 识别"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         softWrap = false

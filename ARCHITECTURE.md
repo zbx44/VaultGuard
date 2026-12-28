@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.8.1（versionCode 15）
+> 版本基线：v1.9.0（versionCode 16）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-28。
 
@@ -702,7 +702,8 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 core/ai/action/ActionModels.kt      Intent、ActionArgs、ActionPlan、ActionDecision
 core/ai/action/ActionPlanParser.kt  严格 JSON 解析 + 白名单校验（只接受 3 个规划工具）
 core/ai/action/ActionPrompts.kt     few-shot 提示词（5 例）+ 重试提示词 + 用户文本清洗
-core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（执行/追问/兜底、重试一次）
+core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（读取预算：maxTokens/超时/重试/few-shot；执行/追问/兜底）
+core/ai/AiSelfCheck.kt              本地 AI 性能自检档案、4 档预算映射（AiTier/AiBudget/AiDegradation）与运行时预算状态
 core/ai/tools/VaultService.kt       领域门面接口（UI 与 AI 共用；AI 只能通过它访问存储）
 core/ai/tools/ToolModels.kt         ToolSpec/ToolDomain/ToolStage/PendingAction/ResultCardData/ToolOutput
 core/ai/tools/ToolRegistry.kt       5 个工具（search_accounts/search_media/update_tags + 仅结果卡触发的 add_to_album/trash_media）
@@ -714,7 +715,7 @@ core/ai/chat/ChatEngine.kt          handle / prepareAction / confirm / cancel �
 ui/chat/ChatViewModel.kt / ChatScreen.kt 聊天首屏状态与界面
 ```
 
-AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`）、`chatEngine`。
+AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`、`aiRuntime`（`AiBudgetState`）、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`，`budgetProvider` 读取 `aiRuntime.budget`）、`chatEngine`。
 
 ### 13.2 ActionPlan JSON schema
 
@@ -732,7 +733,7 @@ AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecut
 - 规划白名单：`search_accounts`（query/tag/limit）、`search_media`（mediaType/query/timeRange/albumId/tags/limit）、`update_tags`（mediaIds/add/remove）；`add_to_album`、`trash_media` 只允许由结果卡/确认卡触发，模型不能规划。
 - 参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore 一律拒绝；值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/`、反斜杠。`limit` 1..50，`mediaType` photo/video/any，`timeRange` today/last_week/last_month/last_year/all，标签 ≤20 个且每个 ≤20 字，`mediaIds` 形如 `[A-Za-z0-9._:-]{1,64}`。
 - 解析器兼容剥离 Markdown ```json 代码块与前后解释文字；任何异常返回 `PlanParseResult.Failure` 不抛出。
-- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。
+- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。
 
 ### 13.3 工具注册与新增工具
 
@@ -768,6 +769,14 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - `LlmNative.nativeGenerate`、`LlmService.MSG_GENERATE`/`handleGenerate`、`LlmClient.generateText(prompt, maxTokens)`；
 - App 侧 `LocalLlm.generateText(prompt, maxTokens)` 复用同一 `:llm` 进程与模型加载逻辑；无模型时抛中文异常由 ActionPlanner 走 `Fallback`。
 - 原有 `loadModel/describeImage/releaseModel/isStatus` 方法签名、IPC 消息编号（1~4）与行为完全不变；`libvaultllm.so` 重新编译后仍只导出 6 个 JNI 符号、仅 `arm64-v8a`。
+
+### 13.7 本地 AI 性能自检与预算分档（v1.9.0）
+
+- 文件：`core/ai/AiSelfCheck.kt`（`AiTier` / `AiDegradation` / `AiBudget` / `AiSelfCheckProfile` / `AiSelfCheckEvaluator` / `AiBudgetState` / `aiUnavailableReason`）；`LocalLlm.measurePerformance()`、`deviceKey()`、`modelKey()`、`unavailableProfile()`；仓库 `vault/ai-profile.enc.json`（VMK + AAD `vaultguard:ai-profile:v1`）。
+- 自检流程：模型已安装且没有当前设备/模型版本的有效档案时自动检测一次（`VaultViewModel.refresh → maybeAutoCheckAi → runAiSelfCheck`），设置页可点「重新检测」。测量项：模型加载耗时、首 token 延迟（1-token 最小生成，含预填充）、生成速度（固定提示词生成 64 token 上限，按估算 token 数 / 耗时计算；`estimateTokens` 为 CJK 1 token/字、其他 4 字符/token 的近似值，因 `llmcore` 不返回精确 token 数）、模型驻留后的系统可用内存（`ActivityManager.MemoryInfo`）。
+- 分档门槛：高 = ≥6.0 token/s 且首 token ≤1000 ms 且内存余量 ≥700 MB；中 = ≥3.0 token/s 且 ≤2500 ms 且 ≥350 MB；低 = ≥1.0 token/s 且 ≤6000 ms 且 ≥150 MB；其余或加载/推理失败/超时为不可用。每档预算：高（maxTokens 220 / 超时 25s / 重试 1 / few-shot 5 / NONE）、中（192 / 35s / 1 / 3 / TRIM_PROMPT）、低（128 / 50s / 0 / 1 / SINGLE_ATTEMPT）、不可用（0 / 0 / 0 / 0 / RULE_FALLBACK）。
+- 失效与预算：档案记录 `deviceKey`（厂商/型号/设备/硬件/API/内存总量）与 `modelKey`（模型文件名 + 主模型/mmproj 体积 + 头部 256 KiB/64 KiB 的 SHA-256 短哈希）；任一不匹配即视为失效，自动重新检测。解锁时读取有效档案写入 `aiRuntime`；自检完成写入并加密持久化；更换/删除模型与导入备份时清除；锁定时重置为不可用。`ActionPlanner` 每次规划读取 `aiRuntime.budget`。
+- 不可用降级：`ChatScreen` 关闭输入框与「+」选图/拍照入口并显示原因横幅，`ChatViewModel` 拦截文本与图片消息返回规则兜底提示；`describeNoteImage` / `analyzeGalleryImages` / `recognizeNoteForItem` 同样拒绝执行；下方「个人信息 / 加密相册 / 加密视频 / 回收站」手动入口保留。设置页「本地 AI 性能自检」展示状态、模型版本、生成速度、首 token 延迟、内存余量、上次检测时间、当前预算与降级策略及「重新检测」按钮。
 
 ---
 

@@ -19,6 +19,8 @@ object CryptoConstants {
     const val AAD_AUDIT = "vaultguard:audit:v1"
     /** 聊天记录独立加密文件（vault/chat.enc.json），只存对话文本 */
     const val AAD_CHAT = "vaultguard:chat:v1"
+    /** 本地 AI 性能自检档案独立加密文件（vault/ai-profile.enc.json） */
+    const val AAD_AI_PROFILE = "vaultguard:ai-profile:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
     /** 条目图片备注：AAD 同时绑定条目 ID 与图片 ID，防止密文被挪到其他条目 */

@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.VaultItem
@@ -160,6 +161,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     var pendingNoteDelete by remember { mutableStateOf<Pair<String, MediaEntry>?>(null) }
     var deleteIsVideo by remember { mutableStateOf(false) }
     var playerFullscreen by remember { mutableStateOf(false) }
+    // 本地 AI 当前是否可用（性能自检预算非「不可用」档）；不可用时关闭所有 AI 入口
+    val aiAvailable = state.aiProfile?.budget?.available == true
 
     LaunchedEffect(state.unlocked) {
         if (!state.unlocked) {
@@ -348,7 +351,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onOpenItems = { route = Route.List },
                     onOpenMediaGallery = { route = Route.Media },
                     onOpenVideos = { route = Route.Video },
-                    onOpenTrash = { route = Route.Trash }
+                    onOpenTrash = { route = Route.Trash },
+                    aiAvailable = aiAvailable,
+                    aiUnavailableReason = aiUnavailableReason(
+                        state.aiProfile,
+                        state.llmStatus.installed,
+                        state.aiChecking
+                    )
                 )
 
                 Route.ChatHistory -> ChatHistoryScreen(
@@ -383,7 +392,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         route = Route.Duplicates
                     },
                     onAnalyzeAll = { viewModel.analyzeGalleryImages() },
-                    onOrganize = { route = Route.OrganizeAlbum }
+                    onOrganize = { route = Route.OrganizeAlbum },
+                    aiAvailable = aiAvailable
                 )
 
                 Route.OrganizeAlbum -> OrganizeAlbumScreen(
@@ -511,7 +521,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             }
                         },
                         onDelete = { entry -> pendingNoteDelete = current.itemId to entry },
-                        onAiDescribe = { entry -> viewModel.describeNoteImage(current.itemId, entry.id) }
+                        onAiDescribe = { entry -> viewModel.describeNoteImage(current.itemId, entry.id) },
+                        aiAvailable = aiAvailable
                     )
                 }
 
@@ -531,7 +542,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 route = Route.List
                             }
                         },
-                        onCancel = { route = Route.List }
+                        onCancel = { route = Route.List },
+                        aiAvailable = aiAvailable
                     )
                 }
 
@@ -582,6 +594,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onImportLlmModels = { uris -> viewModel.importLlmModels(uris) },
                     onReleaseLlmMemory = { viewModel.releaseLlmMemory() },
                     onDeleteLlmModels = { viewModel.deleteLlmModels() },
+                    onRunAiSelfCheck = { viewModel.runAiSelfCheck() },
                     onOpenAudit = { route = Route.AuditLog }
                 )
 

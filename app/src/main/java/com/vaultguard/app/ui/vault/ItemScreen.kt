@@ -420,7 +420,8 @@ fun ItemEditorScreen(
     onMessage: (String) -> Unit,
     onRecognizeImage: suspend (stagedUri: Uri?, itemId: String?, imageId: String?) -> ItemExtraction,
     onSave: (VaultItem, List<Uri>, List<String>, List<File>) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    aiAvailable: Boolean = true
 ) {
     val context = LocalContext.current
     val externalNotifier = LocalExternalLaunchNotifier.current
@@ -685,10 +686,18 @@ fun ItemEditorScreen(
                 )
             }
             AppButton(
-                text = if (recognizing) "正在识别图片（首次需加载模型）…" else "AI 识别图片并填写条目",
+                text = when {
+                    recognizing -> "正在识别图片（首次需加载模型）…"
+                    !aiAvailable -> "AI 识别图片并填写条目（AI 不可用）"
+                    else -> "AI 识别图片并填写条目"
+                },
                 icon = Icons.Rounded.AutoAwesome,
                 onClick = {
                     if (recognizing) return@AppButton
+                    if (!aiAvailable) {
+                        onMessage("本地 AI 当前不可用，请到「设置 → 本地 AI 性能自检」重新检测")
+                        return@AppButton
+                    }
                     val staged = stagedUris.lastOrNull()
                     val existing = visibleExisting.lastOrNull()
                     if (staged == null && existing == null) {
@@ -713,7 +722,7 @@ fun ItemEditorScreen(
                         }
                     }
                 },
-                enabled = !recognizing && (visibleExisting.isNotEmpty() || stagedUris.isNotEmpty()),
+                enabled = !recognizing && aiAvailable && (visibleExisting.isNotEmpty() || stagedUris.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth()
             )
             Text(

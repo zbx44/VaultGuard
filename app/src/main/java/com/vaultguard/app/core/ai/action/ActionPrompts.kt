@@ -28,27 +28,30 @@ object ActionPrompts {
 """.trimIndent()
 
     /** 5 个少样本示例：查账号、找照片、找视频、加标签、低置信度/不支持意图 */
-    val FEW_SHOT: String = """
-示例1：
+    val FEW_SHOT_EXAMPLES: List<String> = listOf(
+        """示例1：
 用户：帮我找一下 GitHub 的账号
-输出：{"intent":"search_accounts","tool":"search_accounts","args":{"query":"GitHub","limit":10},"confidence":0.92,"needConfirm":false}
-
-示例2：
+输出：{"intent":"search_accounts","tool":"search_accounts","args":{"query":"GitHub","limit":10},"confidence":0.92,"needConfirm":false}""",
+        """示例2：
 用户：找一下上周拍的身份证照片
-输出：{"intent":"search_media","tool":"search_media","args":{"mediaType":"photo","query":"身份证","timeRange":"last_week","limit":20},"confidence":0.82,"needConfirm":false}
-
-示例3：
+输出：{"intent":"search_media","tool":"search_media","args":{"mediaType":"photo","query":"身份证","timeRange":"last_week","limit":20},"confidence":0.82,"needConfirm":false}""",
+        """示例3：
 用户：最近一个月下载的视频有哪些
-输出：{"intent":"search_media","tool":"search_media","args":{"mediaType":"video","timeRange":"last_month","limit":20},"confidence":0.88,"needConfirm":false}
-
-示例4：
+输出：{"intent":"search_media","tool":"search_media","args":{"mediaType":"video","timeRange":"last_month","limit":20},"confidence":0.88,"needConfirm":false}""",
+        """示例4：
 用户：给图片 m-1024 和 m-2048 加上「旅行」标签，去掉「风景」标签
-输出：{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["m-1024","m-2048"],"add":["旅行"],"remove":["风景"]},"confidence":0.86,"needConfirm":true}
-
-示例5：
+输出：{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["m-1024","m-2048"],"add":["旅行"],"remove":["风景"]},"confidence":0.86,"needConfirm":true}""",
+        """示例5：
 用户：帮我把这个月的工资转给房东
-输出：{"intent":"unknown","tool":"","args":{},"confidence":0.15,"needConfirm":false}
-""".trimIndent()
+输出：{"intent":"unknown","tool":"","args":{},"confidence":0.15,"needConfirm":false}"""
+    )
+
+    /** 完整 few-shot（5 个示例） */
+    val FEW_SHOT: String = FEW_SHOT_EXAMPLES.joinToString("\n\n")
+
+    /** 按本地 AI 预算取前 count 个示例；count<=0 表示不带示例 */
+    fun fewShot(count: Int = FEW_SHOT_EXAMPLES.size): String =
+        if (count <= 0) "" else FEW_SHOT_EXAMPLES.take(count.coerceAtMost(FEW_SHOT_EXAMPLES.size)).joinToString("\n\n")
 
     const val RETRY_HINT =
         "上一次输出不是合法 JSON 或不符合约束。请只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。"
@@ -57,19 +60,30 @@ object ActionPrompts {
     fun sanitizeUserText(text: String): String =
         text.replace(Regex("[\\p{Cntrl}&&[^\\n\\t]]"), " ").trim().take(300)
 
-    fun buildUserPrompt(userText: String): String = buildString {
+    fun buildUserPrompt(userText: String, fewShotCount: Int = FEW_SHOT_EXAMPLES.size): String = buildString {
         append(TOOL_GUIDE)
-        append("\n\n")
-        append(FEW_SHOT)
+        val shots = fewShot(fewShotCount)
+        if (shots.isNotBlank()) {
+            append("\n\n")
+            append(shots)
+        }
         append("\n\n用户：")
         append(sanitizeUserText(userText))
         append("\n输出：")
     }
 
-    fun buildRetryPrompt(userText: String, previousOutput: String, reason: String): String = buildString {
+    fun buildRetryPrompt(
+        userText: String,
+        previousOutput: String,
+        reason: String,
+        fewShotCount: Int = FEW_SHOT_EXAMPLES.size
+    ): String = buildString {
         append(TOOL_GUIDE)
-        append("\n\n")
-        append(FEW_SHOT)
+        val shots = fewShot(fewShotCount)
+        if (shots.isNotBlank()) {
+            append("\n\n")
+            append(shots)
+        }
         append("\n\n用户：")
         append(sanitizeUserText(userText))
         append("\n")

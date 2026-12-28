@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.vaultguard.app.core.ai.AiBudget
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.storage.SettingsStore
 import com.vaultguard.app.core.util.PasswordTools
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onImportLlmModels: (List<Uri>) -> Unit,
     onReleaseLlmMemory: () -> Unit,
     onDeleteLlmModels: () -> Unit,
+    onRunAiSelfCheck: () -> Unit,
     onOpenAudit: () -> Unit
 ) {
     val externalNotifier = LocalExternalLaunchNotifier.current
@@ -225,6 +227,101 @@ fun SettingsScreen(
             }
         }
 
+        SectionCard("本地 AI 性能自检") {
+            val profile = state.aiProfile
+            val budget = profile?.budget ?: AiBudget.UNAVAILABLE
+            val statusText = when {
+                state.aiChecking -> "检测中…"
+                profile != null -> profile.tier.label
+                state.llmStatus.installed -> "未检测"
+                else -> "不可用"
+            }
+            Text(
+                text = "自动测一次本地模型的推理能力，展示生成速度、首 token 延迟、内存余量与模型版本；" +
+                    "结果映射为 高/中/低/不可用 4 档执行预算（maxTokens、超时、重试次数、few-shot 数量、降级策略），" +
+                    "加密保存并按设备与模型版本失效。不可用时 ActionPlanner 走规则兜底并关闭 AI 入口。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            StatusRow("本地 AI 状态", statusText)
+            if (state.aiChecking) {
+                StatusRow("检测进度", state.aiCheckProgress ?: "正在检测…")
+            }
+            StatusRow(
+                "模型版本",
+                profile?.modelLabel ?: if (state.llmStatus.installed) LocalLlm.MODEL_LABEL else "未安装"
+            )
+            StatusRow(
+                "生成速度",
+                profile?.let {
+                    if (it.tokensPerSecond > 0.0) String.format(Locale.US, "%.1f token/s", it.tokensPerSecond) else "—"
+                } ?: "—"
+            )
+            StatusRow(
+                "首 token 延迟",
+                profile?.let { if (it.firstTokenMs > 0L) "${it.firstTokenMs} ms" else "—" } ?: "—"
+            )
+            StatusRow(
+                "内存余量",
+                profile?.let {
+                    if (it.totalMemBytes > 0L) {
+                        "${LocalLlm.fmtMb(it.availableMemBytes)} 可用 / 共 ${LocalLlm.fmtMb(it.totalMemBytes)}"
+                    } else "—"
+                } ?: "—"
+            )
+            StatusRow(
+                "上次检测时间",
+                profile?.let { if (it.checkedAt > 0L) formatCheckTime(it.checkedAt) else "尚未检测" } ?: "尚未检测"
+            )
+            if (profile != null && profile.error.isNotBlank()) {
+                Text(
+                    text = "检测说明：${profile.error}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                text = "当前执行预算（${budget.tier.label}档）",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (budget.available) {
+                StatusRow(
+                    "maxTokens / 超时",
+                    "${budget.maxTokens} · ${budget.timeoutMs / 1000} 秒"
+                )
+                StatusRow(
+                    "重试 / few-shot",
+                    "${budget.retries} 次重试 · ${budget.fewShotCount} 条示例"
+                )
+            } else {
+                Text(
+                    text = "预算：AI 入口关闭（ActionPlanner 直接走规则兜底）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "降级策略：${budget.degradation.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AppButton(
+                text = if (state.aiChecking) "正在检测…" else "重新检测",
+                onClick = onRunAiSelfCheck,
+                enabled = !state.aiChecking && state.llmStatus.installed && !state.busy,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (!state.llmStatus.installed) {
+                Text(
+                    text = "导入本地模型文件后将自动检测一次。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         SectionCard("修改主密码") {
             Text(
                 text = "修改主密码只重新封装密钥，所有条目、图片与视频密文无需重新加密。",
@@ -345,9 +442,11 @@ fun SettingsScreen(
     }
 }
 
+private fun formatCheckTime(millis: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(millis))
+
 @Composable
-private fun StatusRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+private fun StatusRow(label: String, value: String) {    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,

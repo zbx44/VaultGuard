@@ -18,14 +18,17 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import androidx.media3.datasource.DataSource
 import com.vaultguard.app.VaultApplication
+import com.vaultguard.app.core.ai.AiBudgetState
 import com.vaultguard.app.core.ai.AiPromptTemplates
 import com.vaultguard.app.core.ai.AiResultParser
 import com.vaultguard.app.core.ai.AiRecognition
+import com.vaultguard.app.core.ai.AiSelfCheckProfile
 import com.vaultguard.app.core.ai.ItemExtraction
 import com.vaultguard.app.core.ai.ItemExtractionParser
 import com.vaultguard.app.core.ai.ItemExtractionPrompts
 import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
+import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
@@ -48,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class VaultUiState(
     val initialized: Boolean = true,
@@ -77,14 +81,23 @@ data class VaultUiState(
     /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
     val ucError: String? = null,
     /** 设置 → 最近操作：内存中展示的审计记录（最新在前） */
-    val auditEntries: List<AuditEntry> = emptyList()
+    val auditEntries: List<AuditEntry> = emptyList(),
+    /** 本地 AI 性能自检档案（仅当前设备 + 当前模型版本有效；null 表示未检测或已失效） */
+    val aiProfile: AiSelfCheckProfile? = null,
+    /** 正在执行本地 AI 性能自检 */
+    val aiChecking: Boolean = false,
+    val aiCheckProgress: String? = null
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository: VaultRepository =
-        (application as VaultApplication).container.repository
+    private val container: com.vaultguard.app.AppContainer
+        get() = (getApplication() as VaultApplication).container
+    private val repository: VaultRepository
+        get() = container.repository
     private val localLlm: LocalLlm
-        get() = (getApplication() as VaultApplication).container.localLlm
+        get() = container.localLlm
+    private val aiRuntime: AiBudgetState
+        get() = container.aiRuntime
 
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -96,6 +109,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var toastJob: Job? = null
     private var clipboardJob: Job? = null
+    private var aiCheckJob: Job? = null
+    /** 已为哪个「设备 + 模型版本」自动触发过自检，避免刷新时重复自动检测 */
+    private var lastAutoCheckKey: String? = null
     private var backgroundElapsedRealtime: Long = 0L
     /** 最近一次启动系统选择器/相机等外部界面的时间（用于豁免该次返回时的自动锁定） */
     private var externalLaunchElapsedRealtime: Long = 0L
@@ -107,10 +123,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         viewModelScope.launch {
+            val unlocked = repository.isUnlocked
+            val llmStatus = localLlm.status()
+            val stored = if (unlocked) runCatching { repository.readAiProfile() }.getOrNull() else null
+            val validProfile = if (unlocked && llmStatus.installed && stored != null) {
+                val stillValid = withContext(Dispatchers.IO) {
+                    stored.matches(localLlm.deviceKey(), localLlm.modelKey())
+                }
+                stored.takeIf { stillValid }
+            } else {
+                null
+            }
+            val checking = _uiState.value.aiChecking
+            if (!checking) aiRuntime.applyProfile(validProfile)
             _uiState.update {
                 it.copy(
                     initialized = repository.isInitialized,
-                    unlocked = repository.isUnlocked,
+                    unlocked = unlocked,
                     items = repository.items(),
                     mediaEntries = runCatching { repository.mediaEntries() }.getOrDefault(emptyList()),
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
@@ -118,9 +147,60 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     trashEntries = runCatching { repository.trashEntries() }.getOrDefault(emptyList()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds,
+                    llmStatus = llmStatus,
+                    aiProfile = if (checking) it.aiProfile else validProfile
+                )
+            }
+            maybeAutoCheckAi(unlocked, validProfile)
+        }
+    }
+
+    /** 模型已安装但没有当前设备 + 模型版本的有效自检档案时，自动检测一次 */
+    private fun maybeAutoCheckAi(unlocked: Boolean, validProfile: AiSelfCheckProfile?) {
+        if (!unlocked) return
+        if (!_uiState.value.llmStatus.installed) return
+        if (_uiState.value.aiChecking) return
+        if (validProfile != null) return
+        val key = localLlm.deviceKey() + "#" + localLlm.modelKey()
+        if (lastAutoCheckKey == key) return
+        lastAutoCheckKey = key
+        runAiSelfCheck()
+    }
+
+    /** 本地 AI 性能自检：测加载耗时、首 token 延迟、生成速度、内存余量，映射为 4 档预算并加密保存 */
+    fun runAiSelfCheck() {
+        if (_uiState.value.aiChecking) return
+        _uiState.update { it.copy(aiChecking = true, aiCheckProgress = "正在加载本地模型并测试推理…") }
+        aiCheckJob = viewModelScope.launch {
+            val profile = try {
+                localLlm.measurePerformance()
+            } catch (c: CancellationException) {
+                _uiState.update { it.copy(aiChecking = false, aiCheckProgress = null) }
+                throw c
+            } catch (t: Throwable) {
+                localLlm.unavailableProfile(t.message ?: "本地模型自检失败")
+            }
+            if (!repository.isUnlocked) {
+                _uiState.update { it.copy(aiChecking = false, aiCheckProgress = null) }
+                return@launch
+            }
+            val saved = runCatching { repository.writeAiProfile(profile) }.isSuccess
+            aiRuntime.update(profile)
+            _uiState.update {
+                it.copy(
+                    aiChecking = false,
+                    aiCheckProgress = null,
+                    aiProfile = profile,
                     llmStatus = localLlm.status()
                 )
             }
+            val message = when {
+                !saved -> "自检完成但保存失败（当前档位：${profile.tier.label}）"
+                profile.budget.available -> "本地 AI 自检完成：${profile.tier.label}档" +
+                    String.format(Locale.US, "（%.1f token/s，首 token %d ms）", profile.tokensPerSecond, profile.firstTokenMs)
+                else -> "本地 AI 自检结果：不可用（${profile.error.ifBlank { "性能不足" }}）"
+            }
+            showToast(message)
         }
     }
 
@@ -299,6 +379,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(busy = false) }
             when (result) {
                 ImportResult.Success -> {
+                    aiRuntime.reset()
+                    lastAutoCheckKey = null
+                    _uiState.update { it.copy(aiProfile = null) }
                     showToast("导入成功，已用主密码验证")
                     refresh()
                     onDone(true)
@@ -541,6 +624,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importLlmModels(uris: List<Uri>) {
         if (_uiState.value.busy) return
+        // 更换模型文件时先停掉进行中的自检（旧模型结果不再适用）
+        aiCheckJob?.cancel()
+        aiCheckJob = null
+        _uiState.update { it.copy(aiChecking = false, aiCheckProgress = null) }
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, progressText = "正在导入本地模型…") }
             val outcome = runCatching {
@@ -551,15 +638,34 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(busy = false, progressText = null, llmStatus = localLlm.status())
             }
-            outcome.onSuccess { showToast(it) }
-                .onFailure { showToast("导入失败：${it.message ?: "未知错误"}") }
+            outcome.onSuccess { message ->
+                // 模型文件已更换：旧自检档案失效，清空后由 refresh 自动重新检测
+                runCatching { repository.clearAiProfile() }
+                aiRuntime.reset()
+                lastAutoCheckKey = null
+                _uiState.update { it.copy(aiProfile = null) }
+                showToast(message)
+            }.onFailure { showToast("导入失败：${it.message ?: "未知错误"}") }
+            refresh()
         }
     }
 
     fun deleteLlmModels() {
         viewModelScope.launch {
+            aiCheckJob?.cancel()
+            aiCheckJob = null
             runCatching { localLlm.deleteModels() }
-            _uiState.update { it.copy(llmStatus = localLlm.status()) }
+            runCatching { repository.clearAiProfile() }
+            aiRuntime.reset()
+            lastAutoCheckKey = null
+            _uiState.update {
+                it.copy(
+                    llmStatus = localLlm.status(),
+                    aiProfile = null,
+                    aiChecking = false,
+                    aiCheckProgress = null
+                )
+            }
             showToast("已删除本地模型文件")
         }
     }
@@ -573,9 +679,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissAiResult() = _uiState.update { it.copy(aiResult = null) }
 
+    /** 本地 AI 不可用时的统一提示（预算为不可用档位或尚未完成自检） */
+    private fun aiUnavailableMessage(): String? {
+        if (aiRuntime.budget.available) return null
+        val reason = aiUnavailableReason(aiRuntime.profile, localLlm.status().installed, false) ?: "性能自检未通过"
+        return "本地 AI 当前不可用：$reason。请到「设置 → 本地 AI 性能自检」重新检测"
+    }
+
     /** 对某条目的备注图片执行本地 AI 识别；结果写入加密索引并弹出确认框 */
     fun describeNoteImage(itemId: String, imageId: String) {
         if (_uiState.value.busy) return
+        aiUnavailableMessage()?.let { showToast(it); return }
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, progressText = "正在识别图片（首次需加载模型）…") }
             val outcome = runCatching {
@@ -663,6 +777,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** 批量分析加密相册中尚未分析的图片（逐张串行，失败继续下一张） */
     fun analyzeGalleryImages() {
         if (_uiState.value.busy) return
+        aiUnavailableMessage()?.let { showToast(it); return }
         viewModelScope.launch {
             val targets = repository.mediaEntries().filter { it.aiCaption.isBlank() }
             if (targets.isEmpty()) {
@@ -884,21 +999,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         stagedUri: Uri?,
         itemId: String?,
         imageId: String?
-    ): ItemExtraction = withContext(Dispatchers.IO) {
-        val bytes = when {
-            stagedUri != null -> NoteImageProcessor.prepare(context, stagedUri)?.bytes ?: error("无法读取所选图片")
-            itemId != null && imageId != null -> repository.readNoteImageBytes(itemId, imageId) ?: error("找不到这张备注图片")
-            else -> error("请先选择或添加一张图片备注")
-        }
-        try {
-            val raw = localLlm.describeImage(bytes, ItemExtractionPrompts.INSTRUCTION, ItemExtractionPrompts.MAX_TOKENS)
-            val parsed = ItemExtractionParser.parse(raw)
-            if (!parsed.hasUsefulInfo && parsed.note.isBlank()) {
-                error("没能从图片中识别出可填写的信息，请换一张更清晰的图片")
+    ): ItemExtraction {
+        aiUnavailableMessage()?.let { error(it) }
+        return withContext(Dispatchers.IO) {
+            val bytes = when {
+                stagedUri != null -> NoteImageProcessor.prepare(context, stagedUri)?.bytes ?: error("无法读取所选图片")
+                itemId != null && imageId != null -> repository.readNoteImageBytes(itemId, imageId) ?: error("找不到这张备注图片")
+                else -> error("请先选择或添加一张图片备注")
             }
-            parsed
-        } finally {
-            bytes.wipe()
+            try {
+                val raw = localLlm.describeImage(bytes, ItemExtractionPrompts.INSTRUCTION, ItemExtractionPrompts.MAX_TOKENS)
+                val parsed = ItemExtractionParser.parse(raw)
+                if (!parsed.hasUsefulInfo && parsed.note.isBlank()) {
+                    error("没能从图片中识别出可填写的信息，请换一张更清晰的图片")
+                }
+                parsed
+            } finally {
+                bytes.wipe()
+            }
         }
     }
 
@@ -937,10 +1055,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lock() {
         externalLaunchElapsedRealtime = 0L
+        aiCheckJob?.cancel()
+        aiCheckJob = null
+        lastAutoCheckKey = null
+        aiRuntime.reset()
         repository.lock()
         clearImageCache()
         ucJob?.cancel()
-        _uiState.update { it.copy(aiResult = null, duplicateGroups = null, ucProgress = null, ucError = null, auditEntries = emptyList()) }
+        _uiState.update {
+            it.copy(
+                aiResult = null,
+                duplicateGroups = null,
+                ucProgress = null,
+                ucError = null,
+                auditEntries = emptyList(),
+                aiProfile = null,
+                aiChecking = false,
+                aiCheckProgress = null
+            )
+        }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载
         viewModelScope.launch { runCatching { localLlm.releaseMemory() } }
         clipboardJob?.cancel()

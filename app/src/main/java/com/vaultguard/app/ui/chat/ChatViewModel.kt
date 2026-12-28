@@ -12,6 +12,7 @@ import com.vaultguard.app.VaultApplication
 import com.vaultguard.app.core.ai.ItemExtraction
 import com.vaultguard.app.core.ai.ItemExtractionParser
 import com.vaultguard.app.core.ai.ItemExtractionPrompts
+import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.action.ActionArgs
 import com.vaultguard.app.core.ai.chat.ChatEngine
 import com.vaultguard.app.core.ai.chat.ChatTurn
@@ -87,6 +88,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val engine: ChatEngine = container.chatEngine
     private val repository: VaultRepository = container.repository
     private val localLlm = container.localLlm
+    private val aiRuntime get() = container.aiRuntime
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -142,9 +144,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearImageCache() = imageCache.clear()
 
+    /** 本地 AI 预算不可用时返回规则兜底提示；可用时返回 null */
+    private fun aiUnavailableReply(): String? {
+        if (aiRuntime.budget.available) return null
+        val reason = aiUnavailableReason(aiRuntime.profile, localLlm.status().installed, false) ?: "性能自检未通过"
+        return "本地 AI 当前不可用：$reason。已切换为规则兜底，请使用下方入口手动查找，或到「设置 → 本地 AI 性能自检」重新检测。"
+    }
+
     /** 选择/拍摄了一张图片：剥离 EXIF 并按 2048 压缩后复制到私有缓存，生成预览等待发送 */
     fun attachImage(uri: Uri, tempSource: File?) {
         if (_uiState.value.thinking) return
+        aiUnavailableReply()?.let { message ->
+            runCatching { tempSource?.delete() }
+            append(
+                ChatMessage(
+                    id = nextId(),
+                    fromUser = false,
+                    text = "$message（无法识别图片）",
+                    kind = ChatTurnKind.ERROR
+                )
+            )
+            return
+        }
         val app = getApplication<Application>()
         viewModelScope.launch {
             val outcome = runCatching {
@@ -203,11 +224,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
         if (attachment == null) {
+            val blocked = aiUnavailableReply()
+            if (blocked != null) {
+                append(ChatMessage(id = nextId(), fromUser = false, text = blocked, kind = ChatTurnKind.FALLBACK))
+                return
+            }
             runTask("正在理解你的话…") {
                 val turn = engine.handle(text)
                 appendTurn(turn)
             }
         } else {
+            val blocked = aiUnavailableReply()
+            if (blocked != null) {
+                runCatching { attachment.file.delete() }
+                append(
+                    ChatMessage(
+                        id = nextId(),
+                        fromUser = false,
+                        text = "$blocked（已删除待发送的图片）",
+                        kind = ChatTurnKind.ERROR
+                    )
+                )
+                return
+            }
             runTask("正在识别图片内容…") {
                 handleImageMessage(text, attachment.file)
             }

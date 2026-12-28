@@ -1,15 +1,20 @@
 package com.vaultguard.app.core.ai
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import com.vaultguard.app.core.media.LlmImagePreparer
 import com.vaultguard.llm.LlmClient
 import com.vaultguard.llm.LlmConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 
 /** 本地模型安装状态（模型存放在应用私有目录，不随 APK 打包） */
@@ -34,6 +39,14 @@ class LocalLlm(context: Context) {
 
     private val modelFile: File get() = File(dir, MODEL_FILE)
     private val mmprojFile: File get() = File(dir, MMPROJ_FILE)
+
+    private data class ModelStamp(val modelLen: Long, val modelMtime: Long, val mmprojLen: Long, val mmprojMtime: Long)
+
+    @Volatile
+    private var keyCache: Pair<ModelStamp, String>? = null
+
+    @Volatile
+    private var cachedDeviceKey: String? = null
 
     fun status(): LlmModelStatus {
         val model = modelFile.takeIf { it.isFile }?.length() ?: 0L
@@ -142,7 +155,175 @@ class LocalLlm(context: Context) {
         runCatching { client.releaseModel() }
         modelFile.delete()
         mmprojFile.delete()
+        keyCache = null
         Unit
+    }
+
+    // ---------------- 本地 AI 性能自检 ----------------
+
+    /** 设备标识：换机、系统大版本或内存规格变化后旧自检档案失效 */
+    fun deviceKey(): String {
+        cachedDeviceKey?.let { return it }
+        val (_, total) = memoryInfo()
+        val key = listOf(
+            Build.MANUFACTURER,
+            Build.MODEL,
+            Build.DEVICE,
+            Build.HARDWARE,
+            "sdk${Build.VERSION.SDK_INT}",
+            "mem$total"
+        ).joinToString("|")
+        cachedDeviceKey = key
+        return key
+    }
+
+    /** 当前模型版本标识（文件名 + 体积 + 头部哈希）；模型文件更换后旧自检档案失效 */
+    fun modelKey(): String {
+        val model = modelFile
+        val mmproj = mmprojFile
+        if (!model.isFile || !mmproj.isFile) {
+            keyCache = null
+            return "none"
+        }
+        val stamp = ModelStamp(model.length(), model.lastModified(), mmproj.length(), mmproj.lastModified())
+        keyCache?.let { (cachedStamp, key) -> if (cachedStamp == stamp) return key }
+        val key = computeModelKey(model, mmproj, stamp)
+        keyCache = stamp to key
+        return key
+    }
+
+    /** 可读的模型版本（标签 + 主模型体积） */
+    fun modelLabel(): String {
+        val st = status()
+        return if (st.installed) "$MODEL_LABEL（${fmtMb(st.modelBytes)}）" else "未安装"
+    }
+
+    /** 生成不可用自检档案（加载/推理异常时兜底，保留设备与模型标识避免反复自动检测） */
+    fun unavailableProfile(error: String): AiSelfCheckProfile {
+        val (avail, total) = memoryInfo()
+        return AiSelfCheckEvaluator.unavailable(
+            deviceKey = deviceKey(),
+            modelKey = modelKey(),
+            modelLabel = modelLabel(),
+            availableMemBytes = avail,
+            totalMemBytes = total,
+            checkedAt = System.currentTimeMillis(),
+            error = error
+        )
+    }
+
+    /**
+     * 自动测一次本地模型推理能力：
+     * 1. 加载模型并记录加载耗时（模型已驻留时很快返回）；
+     * 2. 最小 1-token 生成测首 token 延迟（含提示词预填充）；
+     * 3. 生成一段固定文本估算 token 数，计算生成速度；
+     * 4. 采样模型驻留后的系统可用内存（内存余量）；
+     * 5. 交给 [AiSelfCheckEvaluator] 分档（高/中/低/不可用）并映射预算。
+     * 任何错误都返回「不可用」档案，不抛出异常（取消除外）。
+     */
+    suspend fun measurePerformance(): AiSelfCheckProfile = withContext(Dispatchers.IO) {
+        val checkedAt = System.currentTimeMillis()
+        val (availBefore, totalBefore) = memoryInfo()
+        val model = modelFile
+        val mmproj = mmprojFile
+        if (!model.isFile || !mmproj.isFile) {
+            return@withContext AiSelfCheckEvaluator.unavailable(
+                deviceKey = deviceKey(),
+                modelKey = modelKey(),
+                modelLabel = modelLabel(),
+                availableMemBytes = availBefore,
+                totalMemBytes = totalBefore,
+                checkedAt = checkedAt,
+                error = "尚未导入本地模型文件"
+            )
+        }
+        try {
+            val loadStart = SystemClock.elapsedRealtime()
+            client.loadModel(model.absolutePath, mmproj.absolutePath, LlmConfig(), timeoutMs = LOAD_TIMEOUT_MS)
+            val loadMs = SystemClock.elapsedRealtime() - loadStart
+
+            // 首 token 延迟：一次只要 1 个 token 的最小生成
+            val firstStart = SystemClock.elapsedRealtime()
+            client.generateText(FIRST_TOKEN_PROMPT, 1, timeoutMs = BENCHMARK_TIMEOUT_MS)
+            val firstTokenMs = (SystemClock.elapsedRealtime() - firstStart).coerceAtLeast(1L)
+
+            // 生成速度：固定提示词生成一段文本，按估算 token 数 / 总耗时（含预填充）计算
+            val genStart = SystemClock.elapsedRealtime()
+            val raw = client.generateText(SPEED_PROMPT, SPEED_MAX_TOKENS, timeoutMs = BENCHMARK_TIMEOUT_MS)
+            val generationMs = (SystemClock.elapsedRealtime() - genStart).coerceAtLeast(1L)
+            val tokens = AiSelfCheckEvaluator.estimateTokens(cleanOutput(raw))
+            if (tokens <= 0) error("模型没有生成有效内容")
+
+            val (availAfter, totalAfter) = memoryInfo()
+            val tps = tokens * 1000.0 / generationMs
+            AiSelfCheckEvaluator.evaluate(
+                deviceKey = deviceKey(),
+                modelKey = modelKey(),
+                modelLabel = modelLabel(),
+                tokensPerSecond = tps,
+                firstTokenMs = firstTokenMs,
+                loadMs = loadMs,
+                generatedTokens = tokens,
+                generationMs = generationMs,
+                availableMemBytes = availAfter,
+                totalMemBytes = totalAfter,
+                checkedAt = checkedAt
+            )
+        } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
+            val (avail, total) = memoryInfo()
+            AiSelfCheckEvaluator.unavailable(
+                deviceKey = deviceKey(),
+                modelKey = modelKey(),
+                modelLabel = modelLabel(),
+                availableMemBytes = avail,
+                totalMemBytes = total,
+                checkedAt = checkedAt,
+                error = "推理超时，模型响应过慢或不可用"
+            )
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            val (avail, total) = memoryInfo()
+            AiSelfCheckEvaluator.unavailable(
+                deviceKey = deviceKey(),
+                modelKey = modelKey(),
+                modelLabel = modelLabel(),
+                availableMemBytes = avail,
+                totalMemBytes = total,
+                checkedAt = checkedAt,
+                error = t.message ?: "本地模型自检失败"
+            )
+        }
+    }
+
+    private fun memoryInfo(): Pair<Long, Long> {
+        val mi = ActivityManager.MemoryInfo()
+        runCatching {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.getMemoryInfo(mi)
+        }
+        return mi.availMem to mi.totalMem
+    }
+
+    private fun computeModelKey(model: File, mmproj: File, stamp: ModelStamp): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun feed(file: File, limit: Int) {
+            runCatching {
+                file.inputStream().use { input ->
+                    val buf = ByteArray(8192)
+                    var left = limit
+                    while (left > 0) {
+                        val n = input.read(buf, 0, minOf(buf.size, left))
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                        left -= n
+                    }
+                }
+            }
+        }
+        feed(model, 256 * 1024)
+        feed(mmproj, 64 * 1024)
+        val hash = digest.digest().take(6).joinToString("") { String.format(Locale.US, "%02x", it) }
+        return "${MODEL_FILE}|${stamp.modelLen}|${stamp.mmprojLen}|$hash"
     }
 
     private fun displayName(uri: Uri): String {
@@ -169,6 +350,13 @@ class LocalLlm(context: Context) {
         const val MODEL_FILE = "qwen3.5-0.8b-q4_k_m.gguf"
         const val MMPROJ_FILE = "mmproj-f16.gguf"
         const val MODEL_LABEL = "Qwen3.5-0.8B-Q4_K_M"
+
+        /** 性能自检测试参数 */
+        private const val FIRST_TOKEN_PROMPT = "只输出一个字：好"
+        private const val SPEED_PROMPT = "用中文从 1 数到 20，数字之间用逗号分隔，不要解释。"
+        private const val SPEED_MAX_TOKENS = 64
+        private const val LOAD_TIMEOUT_MS = 240_000L
+        private const val BENCHMARK_TIMEOUT_MS = 180_000L
 
         /** 模型文件是否以 GGUF 魔数开头 */
         fun hasGgufMagic(file: File): Boolean = runCatching {

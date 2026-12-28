@@ -3,6 +3,7 @@ package com.vaultguard.app.core.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.vaultguard.app.core.ai.AiSelfCheckProfile
 import com.vaultguard.app.core.ai.chat.ChatHistoryFile
 import com.vaultguard.app.core.ai.chat.StoredChatMessage
 import com.vaultguard.app.core.ai.tools.AuditEntry
@@ -831,6 +832,58 @@ class VaultRepository(
         writeChatFile(requireSession().masterKey, ChatHistoryFile())
     }
 
+    // ---------------- 本地 AI 自检档案（VMK 加密的独立文件 vault/ai-profile.enc.json） ----------------
+
+    private val aiProfileFile: File get() = File(store.rootDir, "ai-profile.enc.json")
+
+    private fun readAiProfileFile(vmk: ByteArray): AiSelfCheckProfile? {
+        val file = aiProfileFile
+        if (!file.exists()) return null
+        return runCatching {
+            val blob = VaultFile.JsonCodec.decodeFromString<SealedBlob>(file.readText(Charsets.UTF_8))
+            val plain = AesGcmCipher.decrypt(vmk, blob, CryptoConstants.AAD_AI_PROFILE.toByteArray(Charsets.UTF_8))
+            VaultFile.JsonCodec.decodeFromString<AiSelfCheckProfile>(plain.decodeToString())
+        }.getOrNull()
+    }
+
+    private fun writeAiProfileFile(vmk: ByteArray, profile: AiSelfCheckProfile) {
+        val plain = VaultFile.JsonCodec.encodeToString(profile).toByteArray(Charsets.UTF_8)
+        val blob = AesGcmCipher.encrypt(vmk, plain, CryptoConstants.AAD_AI_PROFILE.toByteArray(Charsets.UTF_8))
+        val text = VaultFile.JsonCodec.encodeToString(blob)
+        val target = aiProfileFile
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(target.parentFile, "ai-profile.enc.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    /** 读取已保存的本地 AI 自检档案；没有或无法解密返回 null（调用方按设备/模型版本校验是否失效） */
+    suspend fun readAiProfile(): AiSelfCheckProfile? = withContext(Dispatchers.IO) {
+        readAiProfileFile(requireSession().masterKey)
+    }
+
+    suspend fun writeAiProfile(profile: AiSelfCheckProfile) = withContext(Dispatchers.IO) {
+        writeAiProfileFile(requireSession().masterKey, profile)
+    }
+
+    /** 清除自检档案（更换/删除模型或导入备份时调用） */
+    suspend fun clearAiProfile() = withContext(Dispatchers.IO) {
+        runCatching { aiProfileFile.delete() }
+        Unit
+    }
+
     // ---------------- UC 视频导入 ----------------
 
     /**
@@ -1059,6 +1112,7 @@ class VaultRepository(
             mediaStore.purgeAll()
             runCatching { auditFile.delete() }
             runCatching { chatFile.delete() }
+            runCatching { aiProfileFile.delete() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {

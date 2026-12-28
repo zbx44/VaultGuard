@@ -1,5 +1,10 @@
 package com.vaultguard.app.core.ai.action
 
+import com.vaultguard.app.core.ai.AiBudget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+
 /** 本地 LLM 的文本生成入口（测试中可用 fake 替换，不依赖真实模型） */
 fun interface ActionLlm {
     suspend fun generate(prompt: String, maxTokens: Int): String
@@ -7,39 +12,49 @@ fun interface ActionLlm {
 
 /**
  * 把用户自然语言变成 [ActionDecision]：
- * 1. 让本地模型按少样本提示词输出 JSON；
- * 2. 严格解析（未知工具、路径/密钥参数、非法 JSON 都拒绝）；
- * 3. 解析失败重试一次，仍失败走 [ActionDecision.Fallback]（兜底人工入口）；
- * 4. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
+ * 1. 从预算提供者读取本地 AI 自检档位对应的 [AiBudget]（maxTokens / 超时 / 重试 / few-shot 数量）；
+ * 2. 预算为「不可用」时不再调用模型，直接走规则兜底（AI 入口在界面层同步关闭）；
+ * 3. 让本地模型按预算内的 few-shot 提示词输出 JSON，严格解析；
+ * 4. 解析失败或超时时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
+ * 5. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
  */
 class ActionPlanner(
     private val llm: ActionLlm,
-    private val minConfidence: Double = DEFAULT_MIN_CONFIDENCE
+    private val minConfidence: Double = DEFAULT_MIN_CONFIDENCE,
+    private val budgetProvider: () -> AiBudget = { AiBudget.DEFAULT }
 ) {
     suspend fun plan(userText: String): ActionDecision {
+        val budget = budgetProvider()
+        if (!budget.available) {
+            return ActionDecision.Fallback(
+                "本地 AI 当前不可用（预算档位：${budget.tier.label}）。已切换为规则兜底，请直接使用下方入口手动查找。"
+            )
+        }
         val input = ActionPrompts.sanitizeUserText(userText)
         if (input.isBlank()) {
             return ActionDecision.Clarify("请告诉我想做什么，例如「找 GitHub 账号」或「找上周的照片」。")
         }
-        val first = runCatching { llm.generate(ActionPrompts.buildUserPrompt(input), ActionPrompts.MAX_TOKENS) }
-            .getOrElse { t ->
-                return ActionDecision.Fallback(
-                    "本地 AI 暂时不可用（${t.message ?: "模型未就绪"}）。可以到「设置 → 本地 AI 模型」检查，或直接使用下方入口手动查找。"
-                )
-            }
+        val maxTokens = budget.maxTokens.coerceAtLeast(1)
+        val retries = budget.retries.coerceAtLeast(0)
+        val first = callLlm(
+            ActionPrompts.buildUserPrompt(input, budget.fewShotCount),
+            maxTokens,
+            budget.timeoutMs
+        ).getOrElse { t -> return unavailableFallback(t) }
         when (val parsed = ActionPlanParser.parse(first)) {
             is PlanParseResult.Success -> return decide(parsed.plan)
             is PlanParseResult.Failure -> {
-                val second = runCatching {
-                    llm.generate(
-                        ActionPrompts.buildRetryPrompt(input, first, parsed.reason),
-                        ActionPrompts.MAX_TOKENS
-                    )
-                }.getOrElse { t ->
+                if (retries <= 0) {
                     return ActionDecision.Fallback(
-                        "本地 AI 暂时不可用（${t.message ?: "模型未就绪"}）。可以到「设置 → 本地 AI 模型」检查，或直接使用下方入口手动查找。"
+                        "本地 AI 输出不符合要求（当前预算：${budget.tier.label}档 · 单次尝试），" +
+                            "已切换为规则兜底，请直接使用下方入口手动查找。"
                     )
                 }
+                val second = callLlm(
+                    ActionPrompts.buildRetryPrompt(input, first, parsed.reason, budget.fewShotCount),
+                    maxTokens,
+                    budget.timeoutMs
+                ).getOrElse { t -> return unavailableFallback(t) }
                 return when (val retried = ActionPlanParser.parse(second)) {
                     is PlanParseResult.Success -> decide(retried.plan)
                     is PlanParseResult.Failure -> ActionDecision.Fallback(
@@ -49,6 +64,26 @@ class ActionPlanner(
             }
         }
     }
+
+    /** 按预算超时调用模型；超时转为可读错误，外层取消照常向上传播 */
+    private suspend fun callLlm(prompt: String, maxTokens: Int, timeoutMs: Long): Result<String> = try {
+        val text = if (timeoutMs > 0L) {
+            withTimeout(timeoutMs) { llm.generate(prompt, maxTokens) }
+        } else {
+            llm.generate(prompt, maxTokens)
+        }
+        Result.success(text)
+    } catch (t: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("推理超时（>${timeoutMs} ms）", t))
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        Result.failure(t)
+    }
+
+    private fun unavailableFallback(t: Throwable): ActionDecision.Fallback =
+        ActionDecision.Fallback(
+            "本地 AI 暂时不可用（${t.message ?: "模型未就绪"}）。可以到「设置 → 本地 AI 性能自检」检测，或直接使用下方入口手动查找。"
+        )
 
     /** 把已解析的计划归为执行 / 追问 */
     fun decide(plan: ActionPlan): ActionDecision {
