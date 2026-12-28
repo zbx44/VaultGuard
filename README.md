@@ -33,6 +33,10 @@
 - 本地 AI（v1.6.0，纯离线）：用手机本地小模型 **Qwen3.5-0.8B**（Q4_K_M + mmproj-F16，约 732 MB，用户自行导入，不随 APK）做图片识别——条目备注图可「AI 识别」得到描述/标签/类别并可一键写入条目备注；加密相册可批量「AI 分析图片」；模型在独立 `:llm` 进程运行，锁库/释放/进程回收即释放内存
 - 重复图片检查（v1.6.0）：加密相册内按 SHA-256 完全相同 + dHash 感知哈希近似（汉明距离 ≤8）分组，支持逐张勾选「保留/待删除」与批量删除（每组至少保留 1 张）
 - 设置：修改主密码（至少 6 位，仅重封装 VMK，不重加密条目）、自动锁定与剪贴板清空策略、本地 AI 模型导入/释放/删除、加密导出/导入
+- **AI 原生聊天首屏（v1.7.0）**：解锁后首屏为聊天（消息流 + 输入框 + 快捷指令「找账号 / 找照片 / 找视频 / 整理相册 / 最近操作」）。本地模型把自然语言解析成严格的 `ActionPlan` JSON（只允许 3 个白名单工具），ToolExecutor 执行只读查询返回结果卡（账号卡完整展示并可复制，密码只出现在卡片字段里、绝不进入聊天文本或模型视图）；写操作（打标签 / 加相册 / 移入回收站）先生成确认卡，点「确认执行」后才执行；低置信度或未知意图会追问并展示人工入口。条目 / 相册 / 视频 / 设置页保留为兜底，与 AI 共用 `VaultService` 门面
+- **UC 视频导入（v1.7.0）**：SAF 选择 UC 导出文件夹（m3u8 + ts 分片集，支持标准 HLS AES-128 流式解密）或单个可识别视频流文件（MP4/TS/MKV 等，含明文 .dat/.uc），解密/合并后的字节流直接交给 SYV1 按 1 MiB 分块加密，**不落明文临时文件**；导入可取消、失败自动回滚；私有加密/非标准加密明确提示「请先从 UC 导出为 MP4 再导入」
+- **回收站（v1.7.0）**：相册 / 视频 / 播放页 / 聊天卡片中的删除统一先移入回收站，可恢复或清空（清空才永久删除密文）；回收站条目不出现在相册、视频列表与 AI 搜索结果中
+- **审计（v1.7.0）**：AI 工具调用与确认/取消操作写入 `vault/audit.enc.json`（VMK 加密），字段为时间、主体（AI/我/系统）、工具、动作、参数摘要、对象 ID、结果；绝不记录密码等敏感值
 
 ## 项目结构
 
@@ -43,6 +47,9 @@ VaultGuard/
 │       ├── AppContainer.kt      # 手动依赖注入容器，扩展新模块在此注册
 │       ├── core/
 │       │   ├── ai/              # LocalLlm（模型导入/状态/识别）、AiResultParser、提示词模板
+│       │   │   ├── action/      # ActionModels、ActionPlanParser（严格 JSON）、ActionPrompts、ActionPlanner
+│       │   │   ├── tools/       # VaultService 门面、ToolRegistry、ToolExecutor、审计（Audit）
+│       │   │   └── chat/        # ChatEngine（自然语言 → 结果卡/确认卡）
 │       │   ├── crypto/          # PBKDF2 派生、AES-GCM、信封结构、旧指纹密钥清理、媒体加密、VideoCrypto（SYV1 分块）
 │       │   ├── media/           # VideoDataSource、NoteImageProcessor、LlmImagePreparer、ImageFingerprint、DuplicateFinder
 │       │   ├── model/           # VaultItem、EncryptedMedia（MediaEntry 含图片/视频/备注图/AI 结果）等数据模型
@@ -64,7 +71,7 @@ VaultGuard/
 需要 JDK 17 与 Android SDK（platform 35、build-tools 35.0.0）。
 
 ```bash
-# 单元测试（30 个：加密核心、TOTP 向量、媒体 AAD 防调包、视频分块防篡改/重排/截断、查重算法、AI 输出解析）
+# 单元测试（88 个：加密核心、TOTP 向量、媒体 AAD 防调包、视频分块防篡改/重排/截断、查重算法、AI 输出解析、ActionPlan 解析/规划/工具/确认与审计闭环、UC m3u8/AES-128 解密合并与回滚、SYV1 随机 seek）
 ./gradlew testDebugUnitTest
 
 # 编译调试包

@@ -8,6 +8,22 @@ object MediaKind {
     const val VIDEO = "video"
 }
 
+/** 媒体来源常量（仅存于加密索引；旧条目为空串，UI 按文件名推断） */
+object MediaSource {
+    const val LOCAL = "local"
+    const val QUARK = "quark"
+    const val UC = "uc"
+    const val ALBUM = "album"
+
+    fun label(source: String, name: String = ""): String = when (source) {
+        UC -> "UC"
+        QUARK -> "夸克"
+        LOCAL -> "本机"
+        ALBUM -> "相册"
+        else -> if (name.contains("quark", ignoreCase = true) || name.contains("夸克")) "夸克" else "本机"
+    }
+}
+
 /** 图片 / 视频元数据；整个索引本身也用 VMK 加密后写入保险箱文件，磁盘上不可见 */
 @Serializable
 data class MediaEntry(
@@ -33,10 +49,19 @@ data class MediaEntry(
     val aiTags: List<String> = emptyList(),
     val aiCategory: String = "",
     val aiAnalyzedAt: Long = 0L,
-    val aiModel: String = ""
+    val aiModel: String = "",
+    /** 用户/AI 标签（随索引加密；可用于 search_media 过滤与 update_tags 写入） */
+    val tags: List<String> = emptyList(),
+    /** 来源：MediaSource 常量；旧条目为空串 */
+    val source: String = "",
+    /** 所属相册名（空表示未加入相册） */
+    val album: String = "",
+    /** 非 0 表示已移入回收站（可恢复）；相册/视频列表与搜索均不包含 */
+    val deletedAt: Long = 0L
 ) {
     val isVideo: Boolean get() = kind == MediaKind.VIDEO
     val isNoteImage: Boolean get() = ownerItemId != null
+    val isTrashed: Boolean get() = deletedAt > 0L
 }
 
 @Serializable

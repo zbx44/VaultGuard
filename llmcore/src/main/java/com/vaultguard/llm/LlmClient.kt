@@ -75,6 +75,29 @@ class LlmClient(context: Context) : AutoCloseable {
         reply.getString(LlmService.KEY_TEXT).orEmpty()
     }
 
+    /**
+     * 纯文本生成（如 ActionPlan JSON 输出）；模型需先通过 [loadModel] 加载。
+     */
+    suspend fun generateText(
+        prompt: String,
+        maxTokens: Int = 256,
+        timeoutMs: Long = 120_000L
+    ): String = withTimeout(timeoutMs) {
+        val reply = request(timeoutMs) { m ->
+            Message.obtain(null, LlmService.MSG_GENERATE).apply {
+                replyTo = m
+                data = Bundle().apply {
+                    putString(LlmService.KEY_PROMPT, prompt)
+                    putInt(LlmService.KEY_MAX_TOKENS, maxTokens)
+                }
+            }
+        }
+        if (!reply.getBoolean(LlmService.KEY_OK, false)) {
+            throw IllegalStateException(reply.getString(LlmService.KEY_ERROR) ?: "本地模型文本生成失败")
+        }
+        reply.getString(LlmService.KEY_TEXT).orEmpty()
+    }
+
     /** 仅上传加载请求（供 describe 前保证就绪） */
     private suspend fun acquireModel(modelPath: String, mmprojPath: String, config: LlmConfig) {
         val reply = request(180_000L) { m ->

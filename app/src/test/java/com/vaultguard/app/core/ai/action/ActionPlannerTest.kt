@@ -1,0 +1,118 @@
+package com.vaultguard.app.core.ai.action
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ActionPlannerTest {
+
+    private class ScriptedLlm(private val outputs: ArrayDeque<String>) : ActionLlm {
+        val prompts = mutableListOf<String>()
+        override suspend fun generate(prompt: String, maxTokens: Int): String {
+            prompts.add(prompt)
+            return outputs.removeFirstOrNull() ?: error("没有更多预置输出")
+        }
+    }
+
+    private fun planner(vararg outputs: String, minConfidence: Double = 0.6): Pair<ActionPlanner, ScriptedLlm> {
+        val llm = ScriptedLlm(ArrayDeque(outputs.toList()))
+        return ActionPlanner(llm, minConfidence) to llm
+    }
+
+    private val validAccount =
+        """{"intent":"search_accounts","tool":"search_accounts","args":{"query":"GitHub","limit":5},"confidence":0.9,"needConfirm":false}"""
+    private val validTags =
+        """{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["m-1"],"add":["旅行"]},"confidence":0.85,"needConfirm":false}"""
+
+    @Test
+    fun executesReadOnlyPlanWithoutConfirmation() = runTest {
+        val (planner, llm) = planner(validAccount)
+        val decision = planner.plan("找 GitHub 账号")
+        assertTrue(decision is ActionDecision.Execute)
+        val plan = (decision as ActionDecision.Execute).plan
+        assertEquals("search_accounts", plan.tool)
+        assertEquals("GitHub", plan.args.query)
+        assertFalse(plan.needConfirm)
+        assertEquals(1, llm.prompts.size)
+        assertTrue(llm.prompts.first().contains("找 GitHub 账号"))
+    }
+
+    @Test
+    fun forcesNeedConfirmForWriteTools() = runTest {
+        val (planner, _) = planner(validTags)
+        val decision = planner.plan("给这张照片加旅行标签") as ActionDecision.Execute
+        assertEquals("update_tags", decision.plan.tool)
+        assertTrue(decision.plan.needConfirm)
+    }
+
+    @Test
+    fun forcesNoConfirmForReadOnlyToolsEvenIfModelSaysTrue() = runTest {
+        val raw = """{"intent":"search_accounts","tool":"search_accounts","args":{"query":"银行"},"confidence":0.9,"needConfirm":true}"""
+        val (planner, _) = planner(raw)
+        val decision = planner.plan("找银行账号") as ActionDecision.Execute
+        assertFalse(decision.plan.needConfirm)
+    }
+
+    @Test
+    fun lowConfidenceAsksForClarification() = runTest {
+        val raw = """{"intent":"search_media","tool":"search_media","args":{"mediaType":"any"},"confidence":0.3,"needConfirm":false}"""
+        val (planner, _) = planner(raw)
+        val decision = planner.plan("找那个东西")
+        assertTrue(decision is ActionDecision.Clarify)
+        val question = (decision as ActionDecision.Clarify).question
+        assertTrue(question.isNotBlank())
+    }
+
+    @Test
+    fun unknownIntentAsksForClarification() = runTest {
+        val raw = """{"intent":"unknown","tool":null,"args":{},"confidence":0.95,"needConfirm":false}"""
+        val (planner, _) = planner(raw)
+        val decision = planner.plan("帮我给张三转账 100 元")
+        assertTrue(decision is ActionDecision.Clarify)
+        assertEquals(Intent.UNKNOWN, (decision as ActionDecision.Clarify).plan?.intent)
+    }
+
+    @Test
+    fun retriesOnceAfterInvalidJsonThenSucceeds() = runTest {
+        val (planner, llm) = planner("这不是 JSON", validAccount)
+        val decision = planner.plan("找 GitHub 账号")
+        assertTrue(decision is ActionDecision.Execute)
+        assertEquals(2, llm.prompts.size)
+        assertTrue(llm.prompts[1].contains("无法解析") || llm.prompts[1].contains("JSON"))
+    }
+
+    @Test
+    fun fallsBackAfterTwoFailures() = runTest {
+        val (planner, llm) = planner("坏输出一", "坏输出二")
+        val decision = planner.plan("找 GitHub 账号")
+        assertTrue(decision is ActionDecision.Fallback)
+        assertTrue((decision as ActionDecision.Fallback).message.isNotBlank())
+        assertEquals(2, llm.prompts.size)
+    }
+
+    @Test
+    fun fallsBackWhenModelUnavailable() = runTest {
+        val llm = object : ActionLlm {
+            var calls = 0
+            override suspend fun generate(prompt: String, maxTokens: Int): String {
+                calls++
+                error("尚未导入本地模型文件")
+            }
+        }
+        val planner = ActionPlanner(llm)
+        val decision = planner.plan("找 GitHub 账号")
+        assertTrue(decision is ActionDecision.Fallback)
+        assertTrue((decision as ActionDecision.Fallback).message.contains("本地 AI 暂时不可用"))
+        assertEquals(1, llm.calls)
+    }
+
+    @Test
+    fun blankInputClarifiesWithoutCallingModel() = runTest {
+        val (planner, llm) = planner()
+        val decision = planner.plan("   ")
+        assertTrue(decision is ActionDecision.Clarify)
+        assertTrue(llm.prompts.isEmpty())
+    }
+}

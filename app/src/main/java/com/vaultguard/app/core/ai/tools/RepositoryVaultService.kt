@@ -1,0 +1,240 @@
+package com.vaultguard.app.core.ai.tools
+
+import com.vaultguard.app.core.model.FieldKind
+import com.vaultguard.app.core.model.ItemType
+import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.storage.VaultRepository
+import java.util.Calendar
+
+/**
+ * 用 [VaultRepository] 实现 [VaultService]：
+ * - 账号检索只匹配非敏感字段（标题/用户名/网址/备注/标签/银行名/姓名/等），不匹配密码、证件号、完整卡号；
+ * - accountCards 返回给 UI 的完整字段（含密码，供卡片复制），但 AccountSummary（给模型）不含任何密码；
+ * - 媒体检索只覆盖相册图片与视频（不含备注图与回收站），写操作统一走带过滤的仓储方法。
+ */
+class RepositoryVaultService(private val repository: VaultRepository) : VaultService {
+
+    override suspend fun searchAccounts(query: AccountQuery): List<AccountSummary> {
+        val q = query.query?.trim()?.lowercase().orEmpty()
+        val tag = query.tag?.trim()?.lowercase().orEmpty()
+        val limit = query.limit.coerceIn(1, 50)
+        return repository.items()
+            .asSequence()
+            .filter { it.type != ItemType.SECURE_NOTE }
+            .filter { tag.isEmpty() || it.tags.any { t -> t.lowercase() == tag } }
+            .filter { item ->
+                if (q.isEmpty()) return@filter true
+                val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val hay = searchableText(item)
+                tokens.all { hay.contains(it) }
+            }
+            .sortedByDescending { it.updatedAt }
+            .take(limit)
+            .map { it.toSummary() }
+            .toList()
+    }
+
+    override suspend fun accountCards(ids: List<String>): List<AccountCard> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = repository.items().associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+            .filter { it.type != ItemType.SECURE_NOTE }
+            .map { it.toCard() }
+    }
+
+    override suspend fun searchMedia(query: MediaQuery): List<MediaSummary> {
+        val now = System.currentTimeMillis()
+        val from = startOfRange(query.timeRange, now)
+        val q = query.query?.trim()?.lowercase().orEmpty()
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tags = query.tags.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val album = query.albumId?.trim().orEmpty()
+        val limit = query.limit.coerceIn(1, 50)
+        return repository.searchableMedia()
+            .asSequence()
+            .filter { entry ->
+                when (query.mediaType) {
+                    "photo" -> !entry.isVideo
+                    "video" -> entry.isVideo
+                    else -> true
+                }
+            }
+            .filter { from == null || it.addedAt >= from }
+            .filter { album.isEmpty() || it.album.equals(album, ignoreCase = true) }
+            .filter { entry ->
+                tags.isEmpty() || tags.all { t -> entry.tags.any { it.equals(t, ignoreCase = true) } }
+            }
+            .filter { entry ->
+                if (tokens.isEmpty()) return@filter true
+                val hay = mediaSearchText(entry)
+                tokens.all { hay.contains(it) }
+            }
+            .take(limit)
+            .map { it.toSummary() }
+            .toList()
+    }
+
+    override suspend fun mediaByIds(ids: List<String>): List<MediaSummary> =
+        repository.mediaByIds(ids)
+            .filter { !it.isNoteImage && !it.isTrashed }
+            .map { it.toSummary() }
+
+    override suspend fun updateTags(ids: List<String>, add: List<String>, remove: List<String>): MediaUpdate {
+        val allowed = allowedIds()
+        val eligible = ids.filter { it in allowed }
+        val missing = ids.filterNot { it in allowed }
+        val changed = repository.updateMediaTags(eligible, add, remove)
+        return MediaUpdate(changed, missing)
+    }
+
+    override suspend fun trashMedia(ids: List<String>): MediaUpdate {
+        val allowed = allowedIds()
+        val eligible = ids.filter { it in allowed }
+        val missing = ids.filterNot { it in allowed }
+        val changed = repository.trashMedia(eligible)
+        return MediaUpdate(changed, missing)
+    }
+
+    override suspend fun addToAlbum(ids: List<String>, album: String): MediaUpdate {
+        val allowed = allowedIds()
+        val eligible = ids.filter { it in allowed }
+        val missing = ids.filterNot { it in allowed }
+        val changed = repository.setMediaAlbum(eligible, album)
+        return MediaUpdate(changed, missing)
+    }
+
+    private suspend fun allowedIds(): Set<String> = repository.searchableMedia().map { it.id }.toSet()
+
+    /** 可检索的非敏感字段；完整卡号只取后四位，密码/证件号/OTP 密钥一律不参与匹配 */
+    private fun searchableText(item: VaultItem): String = buildList {
+        add(item.title)
+        add(item.username)
+        add(item.url)
+        add(item.note)
+        add(item.bankName)
+        add(item.branchName)
+        add(item.cardHolder)
+        add(item.realName)
+        add(item.identityOwner)
+        add(item.otpIssuer)
+        add(item.otpAccount)
+        add(item.type.displayName)
+        item.tags.forEach { add(it) }
+        val tail = item.cardNumber.takeLast(4)
+        if (tail.isNotBlank()) add(tail)
+        item.customFields.forEach { field ->
+            if (field.kind != FieldKind.SECRET) {
+                add(field.label)
+                add(field.value)
+            }
+        }
+    }.joinToString(" ").lowercase()
+
+    private fun mediaSearchText(entry: MediaEntry): String = buildList {
+        add(entry.name)
+        add(entry.aiCaption)
+        add(entry.aiCategory)
+        add(entry.album)
+        add(entry.source)
+        entry.tags.forEach { add(it) }
+        entry.aiTags.forEach { add(it) }
+    }.joinToString(" ").lowercase()
+
+    private fun startOfRange(timeRange: String?, now: Long): Long? = when (timeRange?.lowercase()) {
+        "today" -> Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        "last_week" -> now - 7L * 24 * 60 * 60 * 1000
+        "last_month" -> now - 30L * 24 * 60 * 60 * 1000
+        "last_year" -> now - 365L * 24 * 60 * 60 * 1000
+        else -> null
+    }
+
+    private fun VaultItem.displayTitle(): String = title.ifBlank {
+        when (type) {
+            ItemType.PASSWORD -> username.ifBlank { url.ifBlank { type.displayName } }
+            ItemType.CARD -> bankName.ifBlank { "银行卡" }
+            ItemType.IDENTITY -> realName.ifBlank { "身份信息" }
+            ItemType.OTP -> otpIssuer.ifBlank { otpAccount.ifBlank { "动态口令" } }
+            else -> type.displayName
+        }
+    }
+
+    private fun VaultItem.toSummary(): AccountSummary = AccountSummary(
+        id = id,
+        typeLabel = type.displayName,
+        title = displayTitle(),
+        subtitle = subtitle,
+        tags = tags
+    )
+
+    /** UI 完整账号卡：密码/卡号/证件号等原值直接展示在卡片里（不做脱敏），由卡片提供复制 */
+    private fun VaultItem.toCard(): AccountCard {
+        val fields = ArrayList<AccountField>()
+        fun add(label: String, value: String, secret: Boolean = false) {
+            if (value.isNotBlank()) fields.add(AccountField(label = label, value = value, secret = secret))
+        }
+        when (type) {
+            ItemType.PASSWORD -> {
+                add("用户名", username)
+                add("密码", password, secret = true)
+                add("网址", url)
+            }
+            ItemType.CARD -> {
+                add("开户行", bankName)
+                add("支行", branchName)
+                add("卡号", cardNumber, secret = true)
+                add("持卡人", cardHolder)
+            }
+            ItemType.IDENTITY -> {
+                add("归属", identityOwner)
+                add("姓名", realName)
+                add("证件号", idNumber, secret = true)
+            }
+            ItemType.OTP -> {
+                add("发行方", otpIssuer)
+                add("账户", otpAccount)
+                add("密钥", otpSecret, secret = true)
+            }
+            ItemType.CUSTOM, ItemType.SECURE_NOTE -> Unit
+        }
+        customFields.forEach { field ->
+            if (field.value.isNotBlank()) {
+                fields.add(
+                    AccountField(
+                        label = field.label.ifBlank { "自定义字段" },
+                        value = field.value,
+                        secret = field.kind == FieldKind.SECRET
+                    )
+                )
+            }
+        }
+        return AccountCard(
+            id = id,
+            typeLabel = type.displayName,
+            title = displayTitle(),
+            subtitle = subtitle,
+            fields = fields,
+            note = note,
+            tags = tags
+        )
+    }
+
+    private fun MediaEntry.toSummary(): MediaSummary = MediaSummary(
+        id = id,
+        name = name,
+        isVideo = isVideo,
+        size = size,
+        addedAt = addedAt,
+        durationMs = durationMs,
+        source = source,
+        tags = tags,
+        album = album,
+        aiCaption = aiCaption
+    )
+}

@@ -26,5 +26,8 @@ internal object LlmNative {
     /** 单图推理；prompt 必须包含 <__media__> 标记；失败返回 null（原因见 nativeLastError） */
     external fun nativeDescribe(jpeg: ByteArray, prompt: String, maxTokens: Int): String?
 
+    /** 纯文本生成（ActionPlan 等结构化输出）；失败返回 null（原因见 nativeLastError） */
+    external fun nativeGenerate(prompt: String, maxTokens: Int): String?
+
     external fun nativeLastError(): String
 }

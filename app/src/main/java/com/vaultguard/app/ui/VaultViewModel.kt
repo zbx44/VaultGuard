@@ -24,6 +24,7 @@ import com.vaultguard.app.core.ai.AiRecognition
 import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.DuplicateGroup
@@ -32,6 +33,7 @@ import com.vaultguard.app.core.storage.ImportResult
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.core.storage.UnlockResult
 import com.vaultguard.app.core.storage.VaultRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,7 +64,13 @@ data class VaultUiState(
     /** 非 null 时展示「AI 识别结果」确认框 */
     val aiResult: AiRecognition? = null,
     /** 查重结果；null 表示尚未扫描 */
-    val duplicateGroups: List<DuplicateGroup>? = null
+    val duplicateGroups: List<DuplicateGroup>? = null,
+    /** 回收站条目（移入回收站、可恢复） */
+    val trashEntries: List<MediaEntry> = emptyList(),
+    /** UC 视频导入进度文字；null 表示当前没有导入任务 */
+    val ucProgress: String? = null,
+    /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
+    val ucError: String? = null
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,6 +101,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     mediaEntries = runCatching { repository.mediaEntries() }.getOrDefault(emptyList()),
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
                     noteEntries = runCatching { repository.allNoteEntries() }.getOrDefault(emptyMap()),
+                    trashEntries = runCatching { repository.trashEntries() }.getOrDefault(emptyList()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = localLlm.status()
@@ -417,12 +426,64 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMediaImage(id: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            runCatching { repository.deleteMedia(id) }
+            runCatching { repository.trashMedia(listOf(id)) }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
             thumbnailCache.remove(id)
             _uiState.update { it.copy(duplicateGroups = null) }
-            showToast("已删除加密图片")
+            showToast("已移入回收站（可在回收站恢复）")
             refresh()
             onDone()
+        }
+    }
+
+    /** 批量移入回收站（聊天确认卡确认后 / 播放页删除） */
+    fun trashMediaEntries(ids: List<String>, onDone: () -> Unit = {}) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repository.trashMedia(ids) }
+                .onSuccess { showToast("已把 ${it} 个媒体移入回收站（可恢复）") }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
+            clearImageCache()
+            refresh()
+            onDone()
+        }
+    }
+
+    /** 加入相册（空串表示移出相册；播放页等人工入口使用） */
+    fun setMediaAlbum(ids: List<String>, album: String) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repository.setMediaAlbum(ids, album) }
+                .onSuccess {
+                    showToast(
+                        if (album.isBlank()) "已从相册移出 $it 个媒体"
+                        else "已把 $it 个媒体加入相册「${album.trim().take(20)}」"
+                    )
+                }
+                .onFailure { showToast("操作失败：${it.message ?: "未知错误"}") }
+            refresh()
+        }
+    }
+
+    /** 回收站：恢复 */
+    fun restoreTrashEntry(entry: MediaEntry) {
+        viewModelScope.launch {
+            runCatching { repository.restoreTrash(listOf(entry.id)) }
+                .onSuccess { showToast("已恢复「${entry.name.take(20)}」") }
+                .onFailure { showToast("恢复失败：${it.message ?: "未知错误"}") }
+            clearImageCache()
+            refresh()
+        }
+    }
+
+    /** 回收站：清空（永久删除密文） */
+    fun emptyTrash() {
+        viewModelScope.launch {
+            runCatching { repository.emptyTrash() }
+                .onSuccess { showToast("已清空回收站（永久删除 $it 个媒体）") }
+                .onFailure { showToast("清空失败：${it.message ?: "未知错误"}") }
+            clearImageCache()
+            refresh()
         }
     }
 
@@ -714,13 +775,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteVideo(id: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            runCatching { repository.deleteMedia(id) }
+            runCatching { repository.trashMedia(listOf(id)) }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
             thumbnailCache.remove(id)
-            showToast("已删除加密视频")
+            showToast("已移入回收站（可在回收站恢复）")
             refresh()
             onDone()
         }
     }
+
+    // ---------------- UC 视频导入 ----------------
+
+    private var ucJob: Job? = null
+
+    /** 导入 UC 视频（单文件或 m3u8+ts）；可取消，失败弹出可读原因，不留下半成品 */
+    fun importUcVideo(
+        context: Context,
+        request: UcImportRequest,
+        keyBytes: ByteArray?,
+        onDone: (String?) -> Unit
+    ) {
+        if (ucJob?.isActive == true) return
+        ucJob = viewModelScope.launch {
+            _uiState.update { it.copy(ucProgress = "准备导入…", ucError = null) }
+            try {
+                val entry = repository.importUcVideo(context, request, keyBytes) { message ->
+                    _uiState.update { it.copy(ucProgress = message) }
+                }
+                _uiState.update { it.copy(ucProgress = null, ucError = null) }
+                clearImageCache()
+                // 同步更新视频列表，保证跳转播放页时新条目已在 state.videoEntries 中
+                runCatching { repository.videoEntries() }.getOrNull()?.let { latest ->
+                    _uiState.update { it.copy(videoEntries = latest) }
+                }
+                refresh()
+                showToast("已导入 UC 视频：${entry.name}（已加密存储）")
+                onDone(entry.id)
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(ucProgress = null) }
+                clearImageCache()
+                refresh()
+                showToast("已取消导入，未留下任何文件")
+                onDone(null)
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(ucProgress = null) }
+                refresh()
+                _uiState.update { it.copy(ucError = t.message ?: "导入失败") }
+                onDone(null)
+            }
+        }
+    }
+
+    fun cancelUcImport() {
+        ucJob?.cancel()
+    }
+
+    fun dismissUcError() = _uiState.update { it.copy(ucError = null) }
 
     /** 播放器用的解密数据源工厂：按需分块解密，不落明文文件 */
     fun videoDataSourceFactory(id: String): DataSource.Factory =
@@ -746,7 +856,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun lock() {
         repository.lock()
         clearImageCache()
-        _uiState.update { it.copy(aiResult = null, duplicateGroups = null) }
+        ucJob?.cancel()
+        _uiState.update { it.copy(aiResult = null, duplicateGroups = null, ucProgress = null, ucError = null) }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载
         viewModelScope.launch { runCatching { localLlm.releaseMemory() } }
         clipboardJob?.cancel()

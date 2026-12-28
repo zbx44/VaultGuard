@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -54,22 +56,27 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
+import com.vaultguard.app.ui.chat.ChatScreen
+import com.vaultguard.app.ui.chat.ChatViewModel
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
-import com.vaultguard.app.ui.home.HomeScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.DuplicateScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
 import com.vaultguard.app.ui.media.NoteViewerScreen
+import com.vaultguard.app.ui.media.TrashScreen
 import com.vaultguard.app.ui.media.VideoGalleryScreen
 import com.vaultguard.app.ui.media.VideoPickerScreen
 import com.vaultguard.app.ui.media.VideoPlayerScreen
 import com.vaultguard.app.ui.settings.SettingsScreen
 import com.vaultguard.app.ui.theme.BrandColors
+import com.vaultguard.app.ui.uc.UcImportScreen
 import com.vaultguard.app.ui.unlock.UnlockScreen
 import com.vaultguard.app.ui.vault.ItemDetailScreen
 import com.vaultguard.app.ui.vault.ItemEditorScreen
@@ -90,11 +97,13 @@ private sealed interface Route {
     data class NoteViewer(val itemId: String, val index: Int) : Route
     data class Editor(val id: String?) : Route
     data object Settings : Route
+    data object Trash : Route
+    data object UcImport : Route
 }
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Media, Route.Settings, Route.Video -> Route.Home
+    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport -> Route.Home
     Route.PickAlbum -> Route.Media
     is Route.MediaViewer, Route.Duplicates -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
@@ -117,13 +126,20 @@ private fun Route.title(): String = when (this) {
     is Route.NoteViewer -> "查看备注图片"
     is Route.Editor -> "编辑条目"
     Route.Settings -> "设置"
+    Route.Trash -> "回收站"
+    Route.UcImport -> "导入 UC 视频"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     val state by viewModel.uiState.collectAsState()
+    val chatViewModel: ChatViewModel = viewModel()
+    val chatState by chatViewModel.uiState.collectAsState()
     var route by remember { mutableStateOf<Route>(if (state.unlocked) Route.Home else Route.Unlock) }
+    var pendingVideoTrash by remember { mutableStateOf<MediaEntry?>(null) }
+    var albumTargetVideo by remember { mutableStateOf<MediaEntry?>(null) }
+    var albumInput by remember { mutableStateOf("") }
     var verticalPager by remember { mutableStateOf(false) }
     var pendingMediaDelete by remember { mutableStateOf<MediaEntry?>(null) }
     var pendingNoteDelete by remember { mutableStateOf<Pair<String, MediaEntry>?>(null) }
@@ -133,6 +149,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     LaunchedEffect(state.unlocked) {
         if (!state.unlocked) {
             viewModel.clearImageCache()
+            chatViewModel.onLocked()
             playerFullscreen = false
             route = Route.Unlock
         } else if (route == Route.Unlock) {
@@ -281,13 +298,38 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onUnlock = { pwd -> viewModel.unlockWithPassword(pwd) { ok -> if (ok) route = Route.Home } }
                 )
 
-                Route.Home -> HomeScreen(
-                    itemsCount = state.items.size,
-                    mediaCount = state.mediaEntries.size,
-                    videoCount = state.videoEntries.size,
+                Route.Home -> ChatScreen(
+                    state = chatState,
+                    onInputChange = { chatViewModel.onInputChange(it) },
+                    onSend = { chatViewModel.send() },
+                    onQuick = { chatViewModel.runQuickCommand(it) },
+                    onConfirm = { chatViewModel.confirm(it) },
+                    onCancel = { chatViewModel.cancel(it) },
+                    onMediaAction = { tool, ids, album, tags ->
+                        chatViewModel.prepareMediaAction(tool, ids, album, tags)
+                    },
+                    onCopy = { text, label -> viewModel.copyToClipboard(activity, text, label) },
+                    loadPhoto = { id, thumbnail -> chatViewModel.loadPhoto(id, thumbnail) },
+                    loadVideoThumb = { id -> chatViewModel.loadVideoThumb(id) },
+                    onOpenItem = { id -> route = Route.Detail(id) },
+                    onOpenMedia = { item ->
+                        if (item.isVideo) {
+                            route = Route.VideoPlayer(item.id)
+                        } else {
+                            val index = state.mediaEntries.indexOfFirst { it.id == item.id }
+                            if (index >= 0) {
+                                route = Route.MediaViewer(index)
+                            } else {
+                                viewModel.showToast("这张图片可能已被移入回收站或删除")
+                            }
+                        }
+                    },
                     onOpenItems = { route = Route.List },
-                    onOpenMedia = { route = Route.Media },
-                    onOpenVideos = { route = Route.Video }
+                    onOpenMediaGallery = { route = Route.Media },
+                    onOpenVideos = { route = Route.Video },
+                    onOpenTrash = { route = Route.Trash },
+                    onOpenUcImport = { route = Route.UcImport },
+                    onOpenSettings = { route = Route.Settings }
                 )
 
                 Route.List -> VaultListScreen(
@@ -334,7 +376,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     loadThumbnail = { id -> viewModel.loadVideoThumbnail(id) },
                     onPickClick = { route = Route.PickVideo },
                     onOpen = { entry -> route = Route.VideoPlayer(entry.id) },
-                    onDelete = { entry -> viewModel.deleteVideo(entry.id) {} }
+                    onDelete = { entry -> viewModel.deleteVideo(entry.id) {} },
+                    onImportUc = { route = Route.UcImport }
                 )
 
                 Route.PickVideo -> VideoPickerScreen(
@@ -360,6 +403,11 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 playerFullscreen = false
                                 route = Route.Video
                             },
+                            onAddToAlbum = {
+                                albumInput = entry.album
+                                albumTargetVideo = entry
+                            },
+                            onTrash = { pendingVideoTrash = entry },
                             onMessage = { viewModel.showToast(it) }
                         )
                     }
@@ -440,6 +488,40 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         onCancel = { route = Route.List }
                     )
                 }
+
+                Route.Trash -> TrashScreen(
+                    entries = state.trashEntries,
+                    busy = state.busy,
+                    loadThumbnail = { id ->
+                        val entry = state.trashEntries.firstOrNull { it.id == id }
+                        if (entry?.isVideo == true) {
+                            viewModel.loadVideoThumbnail(id)
+                        } else {
+                            viewModel.loadImage(id, thumbnail = true)
+                        }
+                    },
+                    onRestore = { entry -> viewModel.restoreTrashEntry(entry) },
+                    onEmpty = { viewModel.emptyTrash() }
+                )
+
+                Route.UcImport -> UcImportScreen(
+                    progress = state.ucProgress,
+                    error = state.ucError,
+                    onDismissError = { viewModel.dismissUcError() },
+                    onStartSingle = { uri, name, key ->
+                        viewModel.importUcVideo(activity, UcImportRequest.SingleFile(uri, name), key) { id ->
+                            if (id != null) route = Route.VideoPlayer(id)
+                        }
+                    },
+                    onStartPlaylist = { treeUri, playlistUri, name, key ->
+                        viewModel.importUcVideo(
+                            activity,
+                            UcImportRequest.Playlist(treeUri, playlistUri, name),
+                            key
+                        ) { id -> if (id != null) route = Route.VideoPlayer(id) }
+                    },
+                    onCancelImport = { viewModel.cancelUcImport() }
+                )
 
                 Route.Settings -> SettingsScreen(
                     state = state,
@@ -556,9 +638,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
 
     pendingMediaDelete?.let { entry ->
         ConfirmDialog(
-            title = "删除这张加密图片？",
-            message = "密文将从保险箱永久移除，无法恢复。",
-            confirmText = "删除",
+            title = "把这张图片移入回收站？",
+            message = "图片会移入回收站，可在回收站恢复；清空回收站后才会永久删除。",
+            confirmText = "移入回收站",
             danger = true,
             onConfirm = {
                 pendingMediaDelete = null
@@ -566,6 +648,48 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 viewModel.deleteMediaImage(entry.id) {}
             },
             onDismiss = { pendingMediaDelete = null }
+        )
+    }
+
+    pendingVideoTrash?.let { entry ->
+        ConfirmDialog(
+            title = "把这个视频移入回收站？",
+            message = "视频会移入回收站，可在回收站恢复；清空回收站后才会永久删除。",
+            confirmText = "移入回收站",
+            danger = true,
+            onConfirm = {
+                pendingVideoTrash = null
+                playerFullscreen = false
+                route = Route.Video
+                viewModel.trashMediaEntries(listOf(entry.id))
+            },
+            onDismiss = { pendingVideoTrash = null }
+        )
+    }
+
+    albumTargetVideo?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { albumTargetVideo = null },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("加入相册", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                OutlinedTextField(
+                    value = albumInput,
+                    onValueChange = { albumInput = it },
+                    label = { Text("相册名（最多 40 字，留空表示移出相册）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val album = albumInput.trim().take(40)
+                    albumTargetVideo = null
+                    viewModel.setMediaAlbum(listOf(entry.id), album)
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { albumTargetVideo = null }) { Text("取消") } }
         )
     }
 }

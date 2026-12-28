@@ -1,0 +1,97 @@
+package com.vaultguard.app.core.ai.tools
+
+import com.vaultguard.app.core.ai.action.ActionArgs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolRegistryTest {
+
+    private val registry = ToolRegistry.createDefault()
+
+    private fun invalid(tool: String, args: ActionArgs): String {
+        val result = registry.validate(tool, args)
+        assertTrue("期望校验失败：$result", result is ToolValidation.Invalid)
+        return (result as ToolValidation.Invalid).message
+    }
+
+    private fun ok(tool: String, args: ActionArgs): ActionArgs {
+        val result = registry.validate(tool, args)
+        assertTrue("期望校验成功：$result", result is ToolValidation.Ok)
+        return (result as ToolValidation.Ok).args
+    }
+
+    @Test
+    fun defaultRegistryRegistersFiveToolsAndOnlyThreePlannerVisible() {
+        assertEquals(
+            setOf("search_accounts", "search_media", "update_tags", "add_to_album", "trash_media"),
+            registry.all().map { it.name }.toSet()
+        )
+        assertEquals(
+            setOf("search_accounts", "search_media", "update_tags"),
+            registry.plannerVisible().map { it.name }.toSet()
+        )
+        assertTrue(registry.spec("search_accounts")!!.readOnly)
+        assertTrue(registry.spec("search_media")!!.readOnly)
+        assertTrue(registry.spec("update_tags")!!.needConfirm)
+        assertTrue(registry.spec("update_tags")!!.reversible)
+        assertTrue(registry.spec("trash_media")!!.needConfirm)
+        assertTrue(registry.spec("add_to_album")!!.needConfirm)
+        assertEquals(ToolDomain.ACCOUNT, registry.spec("search_accounts")!!.domain)
+        assertEquals(ToolDomain.MEDIA, registry.spec("search_media")!!.domain)
+    }
+
+    @Test
+    fun rejectsUnknownTool() {
+        assertTrue(invalid("drop_table", ActionArgs()).contains("未知工具"))
+    }
+
+    @Test
+    fun rejectsArgumentsOutsideToolSchema() {
+        assertTrue(invalid("search_accounts", ActionArgs(query = "github", mediaType = "photo")).contains("不支持参数"))
+        assertTrue(invalid("search_media", ActionArgs(tag = "旅行")).contains("不支持参数"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("a"), album = "x")).contains("不支持参数"))
+    }
+
+    @Test
+    fun normalizesSearchAccountsDefaultsAndTrims() {
+        val args = ok("search_accounts", ActionArgs(query = "  GitHub  ", tag = " 工作 "))
+        assertEquals("GitHub", args.query)
+        assertEquals("工作", args.tag)
+        assertEquals(10, args.limit)
+    }
+
+    @Test
+    fun validatesSearchMediaRanges() {
+        assertTrue(invalid("search_media", ActionArgs(mediaType = "audio")).contains("mediaType"))
+        assertTrue(invalid("search_media", ActionArgs(timeRange = "yesterday")).contains("timeRange"))
+        assertTrue(invalid("search_media", ActionArgs(limit = 0)).contains("limit"))
+        assertTrue(invalid("search_media", ActionArgs(limit = 51)).contains("limit"))
+        val args = ok("search_media", ActionArgs())
+        assertEquals("any", args.mediaType)
+        assertEquals("all", args.timeRange)
+        assertEquals(20, args.limit)
+    }
+
+    @Test
+    fun validatesUpdateTagsConstraints() {
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = emptyList(), add = listOf("a"))).contains("mediaIds"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = listOf("m-1"))).contains("add"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("a"), remove = listOf("a"))).contains("不能既添加又删除"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = listOf("a/b"), add = listOf("x"))).contains("非法 ID"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = List(51) { "m-$it" }, add = listOf("x"))).contains("最多 50"))
+        assertTrue(invalid("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("x".repeat(21)))).contains("20"))
+        val args = ok("update_tags", ActionArgs(mediaIds = listOf(" m-1 ", "m-2", "m-1"), add = listOf(" 旅行 ", "")))
+        assertEquals(listOf("m-1", "m-2"), args.mediaIds)
+        assertEquals(listOf("旅行"), args.add)
+    }
+
+    @Test
+    fun validatesAlbumAndTrashTools() {
+        assertTrue(invalid("add_to_album", ActionArgs(mediaIds = listOf("m-1"), album = "  ")).contains("album"))
+        assertTrue(invalid("add_to_album", ActionArgs(mediaIds = emptyList(), album = "旅行")).contains("mediaIds"))
+        assertTrue(invalid("trash_media", ActionArgs()).contains("mediaIds"))
+        val albumArgs = ok("add_to_album", ActionArgs(mediaIds = listOf("m-1"), album = " 旅行 "))
+        assertEquals("旅行", albumArgs.album)
+    }
+}

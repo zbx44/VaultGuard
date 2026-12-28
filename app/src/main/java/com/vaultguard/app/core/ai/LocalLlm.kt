@@ -124,6 +124,16 @@ class LocalLlm(context: Context) {
             }
         }
 
+    /** 纯文本生成（ActionPlan JSON 等）；无模型时抛出带中文原因的异常 */
+    suspend fun generateText(prompt: String, maxTokens: Int = 220): String =
+        withContext(Dispatchers.IO) {
+            val model = modelFile
+            val mmproj = mmprojFile
+            if (!model.isFile || !mmproj.isFile) error("尚未导入本地模型文件，请先到「设置 → 本地 AI 模型」导入")
+            client.loadModel(model.absolutePath, mmproj.absolutePath, LlmConfig())
+            cleanOutput(client.generateText(prompt, maxTokens))
+        }
+
     suspend fun releaseMemory() {
         withContext(Dispatchers.IO) { runCatching { client.releaseModel() } }
     }

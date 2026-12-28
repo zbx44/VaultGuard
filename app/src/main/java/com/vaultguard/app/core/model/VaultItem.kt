@@ -62,6 +62,8 @@ data class VaultItem(
     val otpDigits: Int = 6,
     val otpAlgorithm: String = "SHA1",
     val customFields: List<CustomField> = emptyList(),
+    /** 条目标签（供 search_accounts 按标签过滤；默认空，旧密文可无损读取） */
+    val tags: List<String> = emptyList(),
     /** 绑定到本条目的加密图片备注 ID（密文存于媒体目录，归属关系仅在密文条目中可见） */
     val noteImageIds: List<String> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),

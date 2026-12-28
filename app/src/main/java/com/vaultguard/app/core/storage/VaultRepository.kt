@@ -3,8 +3,12 @@ package com.vaultguard.app.core.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.vaultguard.app.core.ai.tools.AuditEntry
+import com.vaultguard.app.core.ai.tools.AuditFile
+import com.vaultguard.app.core.crypto.AesGcmCipher
 import com.vaultguard.app.core.crypto.CryptoConstants
 import com.vaultguard.app.core.crypto.MediaCrypto
+import com.vaultguard.app.core.crypto.SealedBlob
 import com.vaultguard.app.core.crypto.VaultCryptoService
 import com.vaultguard.app.core.crypto.VaultFile
 import com.vaultguard.app.core.crypto.VaultSession
@@ -21,14 +25,29 @@ import com.vaultguard.app.core.media.VideoDataSource
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaIndex
 import com.vaultguard.app.core.model.MediaKind
+import com.vaultguard.app.core.model.MediaSource
 import com.vaultguard.app.core.model.SealedMediaArchive
 import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.uc.Aes128Key
+import com.vaultguard.app.core.uc.HlsPlaylistParser
+import com.vaultguard.app.core.uc.SafDocuments
+import com.vaultguard.app.core.uc.UcFolderResolver
+import com.vaultguard.app.core.uc.UcFormatDetector
+import com.vaultguard.app.core.uc.UcImportRequest
+import com.vaultguard.app.core.uc.UcImporter
+import com.vaultguard.app.core.uc.UcInputKind
+import com.vaultguard.app.core.uc.UcUnsupportedException
 import androidx.media3.datasource.DataSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 sealed interface UnlockResult {
@@ -260,7 +279,107 @@ class VaultRepository(
     private suspend fun allEntries(): List<MediaEntry> {
         val active = requireSession()
         return readMediaIndex(currentFile(), active.masterKey)
-            .entries.sortedByDescending { it.addedAt }
+            .entries.filter { !it.isTrashed }
+            .sortedByDescending { it.addedAt }
+    }
+
+    /** 可被 AI 搜索/操作的媒体（相册图片 + 视频，不含备注图与回收站） */
+    suspend fun searchableMedia(): List<MediaEntry> = allEntries().filter { !it.isNoteImage }
+
+    suspend fun mediaByIds(ids: List<String>): List<MediaEntry> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = allEntries().associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    /** 回收站条目（最新移入的在前，不含备注图） */
+    suspend fun trashEntries(): List<MediaEntry> {
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries
+        return entries.filter { it.isTrashed && !it.isNoteImage }.sortedByDescending { it.deletedAt }
+    }
+
+    /** 批量改标签（先移除后添加）；返回实际发生变化的媒体数量 */
+    suspend fun updateMediaTags(ids: List<String>, add: List<String>, remove: List<String>): Int {
+        if (ids.isEmpty()) return 0
+        val active = requireSession()
+        val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
+        val idSet = ids.toSet()
+        val addClean = add.map { it.trim() }.filter { it.isNotEmpty() }.map { it.take(MAX_TAG_LENGTH) }.distinct()
+        val removeClean = remove.map { it.trim() }.filter { it.isNotEmpty() }.map { it.take(MAX_TAG_LENGTH) }.toSet()
+        var changed = 0
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.id !in idSet || e.isNoteImage || e.isTrashed) continue
+            val tags = (e.tags.filterNot { it in removeClean || it in addClean } + addClean).distinct().take(MAX_TAGS)
+            if (tags != e.tags) {
+                entries[i] = e.copy(tags = tags)
+                changed++
+            }
+        }
+        if (changed > 0) saveMediaIndex(entries)
+        return changed
+    }
+
+    /** 把媒体加入相册（空串表示移出相册）；返回实际发生变化的数量 */
+    suspend fun setMediaAlbum(ids: List<String>, album: String): Int {
+        if (ids.isEmpty()) return 0
+        val clean = album.trim().take(MAX_ALBUM_LENGTH)
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries.toMutableList()
+        val idSet = ids.toSet()
+        var changed = 0
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.id !in idSet || e.isNoteImage || e.isTrashed) continue
+            if (e.album != clean) {
+                entries[i] = e.copy(album = clean)
+                changed++
+            }
+        }
+        if (changed > 0) saveMediaIndex(entries)
+        return changed
+    }
+
+    /** 移入回收站（可恢复）；返回受影响数量 */
+    suspend fun trashMedia(ids: List<String>): Int {
+        if (ids.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries.toMutableList()
+        val idSet = ids.toSet()
+        var changed = 0
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.id !in idSet || e.isNoteImage || e.isTrashed) continue
+            entries[i] = e.copy(deletedAt = now)
+            changed++
+        }
+        if (changed > 0) saveMediaIndex(entries)
+        return changed
+    }
+
+    /** 从回收站恢复 */
+    suspend fun restoreTrash(ids: List<String>): Int {
+        if (ids.isEmpty()) return 0
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries.toMutableList()
+        val idSet = ids.toSet()
+        var changed = 0
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.id !in idSet || !e.isTrashed) continue
+            entries[i] = e.copy(deletedAt = 0L)
+            changed++
+        }
+        if (changed > 0) saveMediaIndex(entries)
+        return changed
+    }
+
+    /** 清空回收站：先落盘索引，再删除对应密文与缩略图 */
+    suspend fun emptyTrash(): Int {
+        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries
+        val targets = entries.filter { it.isTrashed && !it.isNoteImage }
+        if (targets.isEmpty()) return 0
+        saveMediaIndex(entries.filterNot { it.isTrashed && !it.isNoteImage })
+        targets.forEach { mediaStore.delete(it.id) }
+        return targets.size
     }
 
     /** 加密相册里的图片（不含视频，也不含条目图片备注） */
@@ -324,7 +443,7 @@ class VaultRepository(
         val active = requireSession()
         val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
         val pending = entries.filter {
-            !it.isVideo && !it.isNoteImage && (it.sha256.isBlank() || it.perceptualHash.isBlank())
+            !it.isVideo && !it.isNoteImage && !it.isTrashed && (it.sha256.isBlank() || it.perceptualHash.isBlank())
         }
         if (pending.isEmpty()) return entries
         pending.forEachIndexed { index, entry ->
@@ -357,7 +476,7 @@ class VaultRepository(
         threshold: Int = DuplicateFinder.DEFAULT_THRESHOLD,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
-        val entries = ensureGalleryFingerprints(onProgress).filter { !it.isVideo && !it.isNoteImage }
+        val entries = ensureGalleryFingerprints(onProgress).filter { !it.isVideo && !it.isNoteImage && !it.isTrashed }
         val byId = entries.associateBy { it.id }
         val ids = DuplicateFinder.group(
             entries.map { ImageDigest(it.id, it.sha256, it.perceptualHash) },
@@ -374,9 +493,9 @@ class VaultRepository(
         val active = requireSession()
         val idSet = ids.toSet()
         val entries = readMediaIndex(currentFile(), active.masterKey).entries
-        val targets = entries.filter { it.id in idSet && !it.isNoteImage }
+        val targets = entries.filter { it.id in idSet && !it.isNoteImage && !it.isTrashed }
         if (targets.isEmpty()) return
-        val remaining = entries.filterNot { it.id in idSet && !it.isNoteImage }
+        val remaining = entries.filterNot { it.id in idSet && !it.isNoteImage && !it.isTrashed }
         saveMediaIndex(remaining)
         targets.forEach { mediaStore.delete(it.id) }
     }
@@ -469,7 +588,8 @@ class VaultRepository(
                             mime = mime,
                             size = sealed.size.toLong(),
                             sha256 = fingerprint.sha256,
-                            perceptualHash = fingerprint.perceptualHash
+                            perceptualHash = fingerprint.perceptualHash,
+                            source = MediaSource.ALBUM
                         )
                     )
                     succeededUris.add(uri)
@@ -541,7 +661,8 @@ class VaultRepository(
                     kind = MediaKind.VIDEO,
                     durationMs = info.durationMs,
                     width = info.width,
-                    height = info.height
+                    height = info.height,
+                    source = if (MediaAlbumService.isQuarkSource(name)) MediaSource.QUARK else MediaSource.LOCAL
                 )
             )
             saveMediaIndex(entries)
@@ -597,6 +718,218 @@ class VaultRepository(
         }
     }
 
+    // ---------------- 审计（VMK 加密的独立文件 vault/audit.enc.json） ----------------
+
+    private val auditFile: File get() = File(store.rootDir, "audit.enc.json")
+
+    private fun readAuditFile(vmk: ByteArray): AuditFile {
+        val file = auditFile
+        if (!file.exists()) return AuditFile()
+        return runCatching {
+            val blob = VaultFile.JsonCodec.decodeFromString<SealedBlob>(file.readText(Charsets.UTF_8))
+            val plain = AesGcmCipher.decrypt(vmk, blob, CryptoConstants.AAD_AUDIT.toByteArray(Charsets.UTF_8))
+            VaultFile.JsonCodec.decodeFromString<AuditFile>(plain.decodeToString())
+        }.getOrDefault(AuditFile())
+    }
+
+    private fun writeAuditFile(vmk: ByteArray, data: AuditFile) {
+        val plain = VaultFile.JsonCodec.encodeToString(data).toByteArray(Charsets.UTF_8)
+        val blob = AesGcmCipher.encrypt(vmk, plain, CryptoConstants.AAD_AUDIT.toByteArray(Charsets.UTF_8))
+        val text = VaultFile.JsonCodec.encodeToString(blob)
+        val target = auditFile
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(target.parentFile, "audit.enc.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    /** 追加一条审计（最多保留 MAX_AUDIT_ENTRIES 条；记录不含任何密码/密钥值） */
+    suspend fun appendAudit(entry: AuditEntry) = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val file = readAuditFile(vmk)
+        val entries = (file.entries + entry).takeLast(MAX_AUDIT_ENTRIES)
+        writeAuditFile(vmk, AuditFile(entries))
+        if (auditFile.length() > MAX_AUDIT_BYTES) {
+            writeAuditFile(vmk, AuditFile(entries.takeLast(MAX_AUDIT_ENTRIES / 2)))
+        }
+    }
+
+    /** 读取最近审计，最新在前；没有审计文件返回空 */
+    suspend fun readAudit(limit: Int = 100): List<AuditEntry> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        readAuditFile(vmk).entries.takeLast(limit.coerceAtLeast(0)).reversed()
+    }
+
+    suspend fun clearAudit() = withContext(Dispatchers.IO) {
+        writeAuditFile(requireSession().masterKey, AuditFile())
+    }
+
+    // ---------------- UC 视频导入 ----------------
+
+    /**
+     * 导入 UC 视频：
+     * - 单文件：内容嗅探为可识别视频流（mp4/ts/mkv 等）时流式加密；
+     * - 分片集：SAF 文件夹内的 m3u8 + ts，按顺序合并，标准 HLS AES-128 流式解密；
+     * 解密/合并后的字节流直接写入 SYV1 密文（1 MiB 分块），不产生明文临时文件；
+     * 取消或失败会清理密文与 .tmp，不写入索引。
+     */
+    suspend fun importUcVideo(
+        context: Context,
+        request: UcImportRequest,
+        userKeyBytes: ByteArray? = null,
+        onProgress: (String) -> Unit = {}
+    ): MediaEntry = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val importContext = coroutineContext
+        val userKey = userKeyBytes?.let {
+            Aes128Key.parse(it) ?: throw UcUnsupportedException(
+                "所选密钥不是标准 AES-128 密钥（需 16 字节原始密钥或 32 位十六进制文本）。"
+            )
+        }
+        val id = UUID.randomUUID().toString()
+        val target = mediaStore.fileFor(id)
+        val temp = File(target.parentFile, target.name + ".tmp")
+        var indexed = false
+        try {
+            onProgress("准备导入…")
+            val name: String
+            val mime: String
+            var durationMs = 0L
+            var width = 0
+            var height = 0
+            var thumbUri: Uri? = null
+            when (request) {
+                is UcImportRequest.SingleFile -> {
+                    val sniff = BufferedInputStream(
+                        SafDocuments.openInput(context, request.uri)
+                            ?: throw UcUnsupportedException("无法读取所选文件。")
+                    ).use { input ->
+                        input.mark(UcFormatDetector.SNIFF_BYTES + 1)
+                        val head = ByteArray(UcFormatDetector.SNIFF_BYTES)
+                        var read = 0
+                        while (read < head.size) {
+                            val n = input.read(head, read, head.size - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        input.reset()
+                        UcFormatDetector.sniff(head.copyOf(read), request.displayName)
+                    }
+                    when (sniff) {
+                        UcInputKind.HLS_PLAYLIST -> throw UcUnsupportedException(
+                            "这是 m3u8 索引文件，请返回并改用「选择文件夹（m3u8 分片）」导入分片集。"
+                        )
+                        UcInputKind.UNSUPPORTED -> throw UcUnsupportedException(UcFormatDetector.guidance())
+                        UcInputKind.SINGLE_VIDEO -> Unit
+                    }
+                    val info = runCatching { MediaAlbumService.readVideoInfo(context, request.uri) }.getOrDefault(VideoInfo())
+                    if (info.sizeBytes > 0 &&
+                        mediaStore.usableSpace() < info.sizeBytes + VideoCrypto.HEADER_BYTES + MIN_UC_FREE_SPACE
+                    ) {
+                        throw UcUnsupportedException("存储空间不足，无法导入该视频。")
+                    }
+                    name = request.displayName
+                    mime = MediaAlbumService.mimeType(context, request.uri)?.takeIf { it.startsWith("video/") }
+                        ?: guessVideoMime(name)
+                    val raw = SafDocuments.openInput(context, request.uri)
+                        ?: throw UcUnsupportedException("无法读取所选文件。")
+                    val input = if (raw is BufferedInputStream) raw else BufferedInputStream(raw)
+                    input.use { stream ->
+                        UcImporter.importSingle(
+                            vmk = vmk,
+                            id = id,
+                            input = stream,
+                            target = target,
+                            onProgress = { done -> onProgress("已处理 ${done / (1024 * 1024)} MiB") },
+                            checkCancel = { importContext.ensureActive() }
+                        )
+                    }
+                    durationMs = info.durationMs
+                    width = info.width
+                    height = info.height
+                    thumbUri = request.uri
+                }
+                is UcImportRequest.Playlist -> {
+                    val docs = SafDocuments.listChildren(context, request.treeUri)
+                    if (docs.isEmpty()) {
+                        throw UcUnsupportedException("所选文件夹为空或无法读取，请重新选择包含 m3u8 与 ts 分片的文件夹。")
+                    }
+                    val resolver = UcFolderResolver(context, request.treeUri, request.playlistUri, docs)
+                    val text = SafDocuments.readText(context, request.playlistUri, MAX_M3U8_BYTES)
+                        ?: throw UcUnsupportedException("无法读取 m3u8 文件。")
+                    val playlist = HlsPlaylistParser.parse(text)
+                    val estimated = docs.filter { it.name.endsWith(".ts", ignoreCase = true) }.sumOf { it.size }
+                    if (estimated > 0 &&
+                        mediaStore.usableSpace() < estimated + VideoCrypto.HEADER_BYTES + MIN_UC_FREE_SPACE
+                    ) {
+                        throw UcUnsupportedException("存储空间不足，无法导入该视频。")
+                    }
+                    name = request.displayName.replace(Regex("\\.m3u8$", RegexOption.IGNORE_CASE), ".ts")
+                        .ifBlank { "UC视频.ts" }
+                    mime = "video/mp2t"
+                    onProgress("合并分片并加密…")
+                    val result = UcImporter.importHls(
+                        vmk = vmk,
+                        id = id,
+                        playlist = playlist,
+                        openSegment = { uri -> resolver.openSegment(uri) },
+                        provideKey = { key -> resolver.provideKey(key, userKey) },
+                        target = target,
+                        onProgress = { done -> onProgress("已处理 ${done / (1024 * 1024)} MiB") },
+                        checkCancel = { importContext.ensureActive() }
+                    )
+                    durationMs = result.durationMs
+                }
+            }
+            onProgress("写入索引…")
+            // 单文件尝试生成首帧缩略图；m3u8 合并流没有可直接 seek 的源 URI，列表使用占位图标
+            thumbUri?.let { uri ->
+                runCatching {
+                    val sealedThumb = sealVideoThumb(context, uri, id, vmk)
+                    if (sealedThumb != null) mediaStore.write(id, sealedThumb, ".thumb")
+                }
+            }
+            val active = requireSession()
+            val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
+            val entry = MediaEntry(
+                id = id,
+                name = name,
+                mime = mime,
+                size = target.length(),
+                addedAt = System.currentTimeMillis(),
+                kind = MediaKind.VIDEO,
+                durationMs = durationMs,
+                width = width,
+                height = height,
+                source = MediaSource.UC,
+                tags = listOf("UC")
+            )
+            entries.add(entry)
+            saveMediaIndex(entries)
+            indexed = true
+            entry
+        } catch (t: Throwable) {
+            if (!indexed) {
+                runCatching { if (target.exists()) target.delete() }
+                runCatching { if (temp.exists()) temp.delete() }
+                runCatching { mediaStore.delete(id) }
+            }
+            throw t
+        }
+    }
+
     // ---------------- 导入导出 ----------------
 
     /**
@@ -606,7 +939,7 @@ class VaultRepository(
     private suspend fun buildBackupPayload(): BackupPayload = withContext(Dispatchers.IO) {
         val file = store.read() ?: error("保险箱文件不存在")
         val vmk = requireSession().masterKey
-        val entries = readMediaIndex(file, vmk).entries
+        val entries = readMediaIndex(file, vmk).entries.filter { !it.isTrashed }
         val mediaBytes = entries.sumOf { it.size }
         if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT) {
             val archives = entries.mapNotNull { entry ->
@@ -669,6 +1002,7 @@ class VaultRepository(
             indexCache = null
             store.write(clean)
             mediaStore.purgeAll()
+            runCatching { auditFile.delete() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {
@@ -709,5 +1043,20 @@ class VaultRepository(
 
         /** 无视频但图片（含备注图）总量超过 8 MiB 时也改用 ZIP 容器，避免旧单 JSON 的 base64 过大 */
         private const val BACKUP_JSON_MEDIA_LIMIT = 8L * 1024 * 1024
+
+        /** 单个媒体最多标签数与标签/相册名长度 */
+        const val MAX_TAGS = 20
+        private const val MAX_TAG_LENGTH = 20
+        private const val MAX_ALBUM_LENGTH = 40
+
+        /** 审计最多保留条数与文件大小上限（超出时裁剪一半） */
+        const val MAX_AUDIT_ENTRIES = 300
+        private const val MAX_AUDIT_BYTES = 4L * 1024 * 1024
+
+        /** m3u8 播放列表最大读取字节 */
+        private const val MAX_M3U8_BYTES = 2 * 1024 * 1024
+
+        /** UC 导入的空间安全余量 */
+        private const val MIN_UC_FREE_SPACE = 32L * 1024 * 1024
     }
 }

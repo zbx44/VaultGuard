@@ -2,6 +2,15 @@ package com.vaultguard.app
 
 import android.content.Context
 import com.vaultguard.app.core.ai.LocalLlm
+import com.vaultguard.app.core.ai.action.ActionLlm
+import com.vaultguard.app.core.ai.action.ActionPlanner
+import com.vaultguard.app.core.ai.chat.ChatEngine
+import com.vaultguard.app.core.ai.tools.AuditLog
+import com.vaultguard.app.core.ai.tools.RepositoryAuditLog
+import com.vaultguard.app.core.ai.tools.RepositoryVaultService
+import com.vaultguard.app.core.ai.tools.ToolExecutor
+import com.vaultguard.app.core.ai.tools.ToolRegistry
+import com.vaultguard.app.core.ai.tools.VaultService
 import com.vaultguard.app.core.crypto.LegacyKeyCleanup
 import com.vaultguard.app.core.crypto.VaultCryptoService
 import com.vaultguard.app.core.storage.EncryptedMediaStore
@@ -27,4 +36,16 @@ class AppContainer(context: Context) {
     val repository = VaultRepository(crypto, store, mediaStore, exportImport, settings)
     /** 本地多模态 AI（模型管理 + :llm 进程推理客户端） */
     val localLlm = LocalLlm(appContext)
+
+    // ---------------- AI 原生交互（M1）：AI 与 UI 共用同一套门面 ----------------
+    /** UI 与 AI 共用的存储门面；AI 工具只能通过它访问保险箱，不接触路径/密钥/加密参数 */
+    val vaultService: VaultService = RepositoryVaultService(repository)
+    /** 审计日志（vault/audit.enc.json，用 VMK 加密） */
+    val auditLog: AuditLog = RepositoryAuditLog(repository)
+    val toolRegistry: ToolRegistry = ToolRegistry.createDefault()
+    val toolExecutor: ToolExecutor = ToolExecutor(toolRegistry, vaultService, auditLog)
+    val actionPlanner: ActionPlanner = ActionPlanner(
+        ActionLlm { prompt, maxTokens -> localLlm.generateText(prompt, maxTokens) }
+    )
+    val chatEngine: ChatEngine = ChatEngine(actionPlanner, toolExecutor)
 }

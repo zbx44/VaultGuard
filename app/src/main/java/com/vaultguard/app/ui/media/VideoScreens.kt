@@ -66,6 +66,7 @@ import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.storage.AlbumVideo
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.common.AppButton
+import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
 import com.vaultguard.app.ui.common.PillBadge
@@ -104,7 +105,8 @@ fun VideoGalleryScreen(
     loadThumbnail: suspend (String) -> ImageBitmap?,
     onPickClick: () -> Unit,
     onOpen: (MediaEntry) -> Unit,
-    onDelete: (MediaEntry) -> Unit
+    onDelete: (MediaEntry) -> Unit,
+    onImportUc: () -> Unit = {}
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -148,6 +150,13 @@ fun VideoGalleryScreen(
                     text = "选择视频加密",
                     icon = Icons.Rounded.VideoLibrary,
                     onClick = onPickClick,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AppOutlinedButton(
+                    text = "导入 UC 视频（m3u8 分片 / 单文件）",
+                    icon = Icons.Rounded.FolderOpen,
+                    onClick = onImportUc,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -202,9 +211,9 @@ fun VideoGalleryScreen(
 
     pendingDelete?.let { entry ->
         ConfirmDialog(
-            title = "删除这个加密视频？",
-            message = "密文将从保险箱永久移除，无法恢复。",
-            confirmText = "删除",
+            title = "把这个加密视频移入回收站？",
+            message = "视频会移入回收站，可在回收站恢复；清空回收站后才会永久删除。",
+            confirmText = "移入回收站",
             danger = true,
             onConfirm = { pendingDelete = null; onDelete(entry) },
             onDismiss = { pendingDelete = null }

@@ -12,6 +12,8 @@ import java.io.FileOutputStream
 /** 私有目录内的原子密文文件存储：先写临时文件并 fsync，再原子替换，避免断电损坏 */
 class VaultStore(context: Context) {
     private val root = File(context.filesDir, "vault").apply { mkdirs() }
+    /** 保险箱私有目录（审计日志等辅助密文文件也存放于此） */
+    val rootDir: File get() = root
     private val mainFile = File(root, "vault.enc.json")
     private val backupFile = File(root, "vault.enc.bak")
     private val tempFile = File(root, "vault.enc.tmp")

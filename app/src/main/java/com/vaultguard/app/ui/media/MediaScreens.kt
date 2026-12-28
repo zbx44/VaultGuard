@@ -198,9 +198,9 @@ fun MediaGalleryScreen(
 
     pendingDelete?.let { entry ->
         ConfirmDialog(
-            title = "删除这张加密图片？",
-            message = "密文将从保险箱永久移除，无法恢复（不会动相册中的其他图片）。",
-            confirmText = "删除",
+            title = "把这张图片移入回收站？",
+            message = "图片会移入回收站，可在回收站恢复；清空回收站后才会永久删除（不会动其他图片）。",
+            confirmText = "移入回收站",
             danger = true,
             onConfirm = { pendingDelete = null; onDelete(entry) },
             onDismiss = { pendingDelete = null }

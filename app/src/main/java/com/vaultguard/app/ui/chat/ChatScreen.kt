@@ -1,0 +1,898 @@
+package com.vaultguard.app.ui.chat
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.vaultguard.app.core.ai.chat.ChatTurnKind
+import com.vaultguard.app.core.ai.tools.AccountCard
+import com.vaultguard.app.core.ai.tools.MediaSummary
+import com.vaultguard.app.core.ai.tools.PendingAction
+import com.vaultguard.app.core.ai.tools.ResultCardData
+import com.vaultguard.app.core.model.MediaSource
+import com.vaultguard.app.ui.common.AppButton
+import com.vaultguard.app.ui.common.AppOutlinedButton
+import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.PillBadge
+import com.vaultguard.app.ui.media.formatBytes
+import com.vaultguard.app.ui.media.formatDuration
+
+/**
+ * 聊天首屏：消息流 + 输入框 + 快捷指令 + 结果卡片（账号/媒体/确认/任务状态）。
+ * 顶栏与锁屏仍由 VaultApp 提供；本页只负责内容区。
+ */
+@Composable
+fun ChatScreen(
+    state: ChatUiState,
+    onInputChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onQuick: (String) -> Unit,
+    onConfirm: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
+    onMediaAction: (tool: String, ids: List<String>, album: String?, tags: List<String>?) -> Unit,
+    onCopy: (String, String) -> Unit,
+    loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
+    loadVideoThumb: suspend (String) -> ImageBitmap?,
+    onOpenItem: (String) -> Unit,
+    onOpenMedia: (MediaSummary) -> Unit,
+    onOpenItems: () -> Unit,
+    onOpenMediaGallery: () -> Unit,
+    onOpenVideos: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenUcImport: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    var albumTarget by remember { mutableStateOf<List<String>?>(null) }
+    var tagTarget by remember { mutableStateOf<List<String>?>(null) }
+    var albumInput by remember { mutableStateOf("") }
+    var tagInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.messages.size, state.thinking) {
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0) runCatching { listState.animateScrollToItem(count - 1) }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // 品牌标题区（主页顶栏不显示标题，由内容区承担）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconTile(
+                icon = Icons.Rounded.Lock,
+                size = 36.dp,
+                iconSize = 18.dp,
+                container = MaterialTheme.colorScheme.primaryContainer,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "私语",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "本地私有加密资产 · AI 助手",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            PillBadge(text = "离线运行")
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (state.messages.isEmpty()) {
+                item(key = "welcome") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "你好，我是私语的本地 AI 助手",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "我可以在不联网的前提下帮你找账号、找照片/视频、整理相册和打标签。" +
+                                    "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+            items(state.messages, key = { it.id }) { message ->
+                MessageItem(
+                    message = message,
+                    loadPhoto = loadPhoto,
+                    loadVideoThumb = loadVideoThumb,
+                    onConfirm = onConfirm,
+                    onCancel = onCancel,
+                    onQuick = onQuick,
+                    onCopy = onCopy,
+                    onOpenItem = onOpenItem,
+                    onOpenMedia = onOpenMedia,
+                    onOpenMediaGallery = onOpenMediaGallery,
+                    onOpenVideos = onOpenVideos,
+                    onOpenItems = onOpenItems,
+                    onOpenTrash = onOpenTrash,
+                    onOpenUcImport = onOpenUcImport,
+                    onOpenSettings = onOpenSettings,
+                    onPickAlbum = { ids -> albumInput = ""; albumTarget = ids },
+                    onPickTag = { ids -> tagInput = ""; tagTarget = ids },
+                    onTrash = { ids -> onMediaAction("trash_media", ids, null, null) }
+                )
+            }
+            if (state.thinking) {
+                item(key = "thinking") {
+                    ThinkingBubble(state.taskText ?: "正在思考…")
+                }
+            }
+        }
+
+        // 快捷指令
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ChatViewModel.QUICK_COMMANDS.forEach { cmd ->
+                CommandChip(text = cmd, onClick = { onQuick(cmd) })
+            }
+        }
+
+        // 人工兜底入口（保留现有条目/相册/视频/设置页，与 AI 共用同一套存储）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
+            EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
+            EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
+            EntryChip("导入 UC 视频", Icons.Rounded.Upload, onOpenUcImport)
+            EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
+            EntryChip("设置", Icons.Rounded.Settings, onOpenSettings)
+        }
+
+        // 输入框
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = state.input,
+                onValueChange = onInputChange,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("例如：找 GitHub 账号 / 找上周的照片 / 给图片加标签") },
+                maxLines = 3,
+                shape = MaterialTheme.shapes.large,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSend() })
+            )
+            Spacer(Modifier.width(6.dp))
+            IconButton(
+                onClick = onSend,
+                enabled = state.input.isNotBlank() && !state.thinking
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "发送",
+                    tint = if (state.input.isNotBlank() && !state.thinking) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    }
+                )
+            }
+        }
+    }
+
+    albumTarget?.let { ids ->
+        InputDialog(
+            title = "加入相册",
+            label = "相册名（最多 40 字）",
+            value = albumInput,
+            onValueChange = { albumInput = it },
+            onConfirm = {
+                val album = albumInput.trim()
+                if (album.isNotEmpty()) {
+                    albumTarget = null
+                    onMediaAction("add_to_album", ids, album, null)
+                }
+            },
+            onDismiss = { albumTarget = null }
+        )
+    }
+
+    tagTarget?.let { ids ->
+        InputDialog(
+            title = "添加标签",
+            label = "标签（多个用逗号分隔，每个最多 20 字）",
+            value = tagInput,
+            onValueChange = { tagInput = it },
+            onConfirm = {
+                val tags = tagInput.split(',', '，', '、', ' ')
+                    .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+                if (tags.isNotEmpty()) {
+                    tagTarget = null
+                    onMediaAction("update_tags", ids, null, tags)
+                }
+            },
+            onDismiss = { tagTarget = null }
+        )
+    }
+}
+
+@Composable
+private fun MessageItem(
+    message: ChatMessage,
+    loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
+    loadVideoThumb: suspend (String) -> ImageBitmap?,
+    onConfirm: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
+    onQuick: (String) -> Unit,
+    onCopy: (String, String) -> Unit,
+    onOpenItem: (String) -> Unit,
+    onOpenMedia: (MediaSummary) -> Unit,
+    onOpenMediaGallery: () -> Unit,
+    onOpenVideos: () -> Unit,
+    onOpenItems: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenUcImport: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPickAlbum: (List<String>) -> Unit,
+    onPickTag: (List<String>) -> Unit,
+    onTrash: (List<String>) -> Unit
+) {
+    val hasRichContent = message.cards.isNotEmpty() || message.pending != null
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (message.fromUser) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+                    modifier = Modifier.fillMaxWidth(0.82f)
+                ) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+            return@Column
+        }
+
+        val isBubbleKind = !hasRichContent || message.text.isNotBlank()
+        if (isBubbleKind) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (message.kind == ChatTurnKind.ERROR) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (message.kind == ChatTurnKind.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    if (message.kind == ChatTurnKind.CLARIFY) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("找账号", "找照片", "找视频", "整理相册").forEach { cmd ->
+                                EntryChip(cmd, null) { onQuick(cmd) }
+                            }
+                        }
+                    }
+                    if (message.kind == ChatTurnKind.FALLBACK) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
+                            EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
+                            EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
+                            EntryChip("设置", Icons.Rounded.Settings, onOpenSettings)
+                        }
+                    }
+                }
+            }
+        }
+
+        message.cards.forEach { card ->
+            when (card) {
+                is ResultCardData.Accounts -> AccountsCard(card.accounts, onCopy, onOpenItem)
+                is ResultCardData.Media -> MediaCard(
+                    items = card.items,
+                    loadPhoto = loadPhoto,
+                    loadVideoThumb = loadVideoThumb,
+                    onOpenMedia = onOpenMedia,
+                    onPickAlbum = onPickAlbum,
+                    onPickTag = onPickTag,
+                    onTrash = onTrash
+                )
+                is ResultCardData.WriteDone -> WriteDoneCard(card.summary)
+            }
+        }
+
+        message.pending?.let { pending ->
+            ConfirmCard(
+                pending = pending,
+                state = message.pendingState,
+                onConfirm = { onConfirm(message.id) },
+                onCancel = { onCancel(message.id) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountsCard(
+    accounts: List<AccountCard>,
+    onCopy: (String, String) -> Unit,
+    onOpenItem: (String) -> Unit
+) {
+    if (accounts.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        accounts.forEach { card ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(
+                            icon = Icons.Rounded.AccountCircle,
+                            size = 38.dp,
+                            iconSize = 20.dp,
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = card.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = card.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        PillBadge(text = card.typeLabel)
+                    }
+                    card.fields.forEach { field ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = field.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = field.value,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = if (field.secret) FontFamily.Monospace else null,
+                                    fontWeight = if (field.secret) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            TextButton(onClick = { onCopy(field.value, field.label) }) { Text("复制") }
+                        }
+                    }
+                    if (card.note.isNotBlank()) {
+                        Text(
+                            text = "备注：${card.note}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (card.tags.isNotEmpty()) {
+                        Text(
+                            text = "标签：${card.tags.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "密码只在本卡片展示，不会出现在聊天文字中",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { onOpenItem(card.id) }) { Text("打开条目") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaCard(
+    items: List<MediaSummary>,
+    loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
+    loadVideoThumb: suspend (String) -> ImageBitmap?,
+    onOpenMedia: (MediaSummary) -> Unit,
+    onPickAlbum: (List<String>) -> Unit,
+    onPickTag: (List<String>) -> Unit,
+    onTrash: (List<String>) -> Unit
+) {
+    if (items.isEmpty()) return
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { item ->
+                        Box(Modifier.weight(1f)) {
+                            MediaCell(
+                                item = item,
+                                loadPhoto = loadPhoto,
+                                loadVideoThumb = loadVideoThumb,
+                                onClick = { onOpenMedia(item) },
+                                onPickAlbum = { onPickAlbum(listOf(item.id)) },
+                                onPickTag = { onPickTag(listOf(item.id)) },
+                                onTrash = { onTrash(listOf(item.id)) }
+                            )
+                        }
+                    }
+                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaCell(
+    item: MediaSummary,
+    loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
+    loadVideoThumb: suspend (String) -> ImageBitmap?,
+    onClick: () -> Unit,
+    onPickAlbum: () -> Unit,
+    onPickTag: () -> Unit,
+    onTrash: () -> Unit
+) {
+    var bitmap by remember(item.id) { mutableStateOf<ImageBitmap?>(null) }
+    var loaded by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id) {
+        bitmap = if (item.isVideo) loadVideoThumb(item.id) else loadPhoto(item.id, true)
+        loaded = true
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(if (item.isVideo) 16f / 10f else 1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap!!,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (!loaded) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Icon(
+                    imageVector = if (item.isVideo) Icons.Rounded.Movie else Icons.Rounded.Image,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            if (item.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (item.durationMs > 0) formatDuration(item.durationMs) else "视频",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+        Text(
+            text = item.name,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        val meta = buildList {
+            add(MediaSource.label(item.source, item.name))
+            if (item.size > 0) add(formatBytes(item.size))
+            if (item.album.isNotBlank()) add("相册·${item.album}")
+        }.joinToString(" · ")
+        Text(
+            text = meta,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (item.tags.isNotEmpty()) {
+            Text(
+                text = "标签：${item.tags.joinToString("、")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            CellAction("相册", onPickAlbum)
+            CellAction("标签", onPickTag)
+            CellAction("删除", onTrash, danger = true)
+        }
+    }
+}
+
+@Composable
+private fun CellAction(text: String, onClick: () -> Unit, danger: Boolean = false) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun WriteDoneCard(summary: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConfirmCard(
+    pending: PendingAction,
+    state: PendingState,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "需要确认",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                PillBadge(
+                    text = if (pending.reversible) "可撤销" else "不可撤销",
+                    container = MaterialTheme.colorScheme.secondaryContainer,
+                    content = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            Text(
+                text = pending.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (pending.affectedLabels.isNotEmpty()) {
+                Text(
+                    text = "影响对象：" + pending.affectedLabels.distinct().joinToString("、"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            when (state) {
+                PendingState.WAITING -> {
+                    Text(
+                        text = "点击确认前不会做任何修改。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AppButton(text = "确认执行", onClick = onConfirm, modifier = Modifier.weight(1f))
+                        AppOutlinedButton(text = "取消", onClick = onCancel, modifier = Modifier.weight(1f))
+                    }
+                }
+                PendingState.CONFIRMED -> Text(
+                    text = "已确认，操作已执行。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+                PendingState.CANCELLED -> Text(
+                    text = "已取消，未做任何修改。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PendingState.EXPIRED -> Text(
+                    text = "确认已失效，请重新发起操作。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                PendingState.NONE -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingBubble(text: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandChip(text: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun EntryChip(text: String, icon: ImageVector?, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun InputDialog(
+    title: String,
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = value.isNotBlank()) { Text("下一步") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}

@@ -15,6 +15,8 @@ object CryptoConstants {
     const val AAD_MASTER_KEY = "vaultguard:master-key:v1"
     const val AAD_EXPORT = "vaultguard:export:v1"
     const val AAD_MEDIA_INDEX = "vaultguard:media-index:v1"
+    /** 审计日志独立加密文件（vault/audit.enc.json），不改动保险箱主文件格式 */
+    const val AAD_AUDIT = "vaultguard:audit:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
     /** 条目图片备注：AAD 同时绑定条目 ID 与图片 ID，防止密文被挪到其他条目 */

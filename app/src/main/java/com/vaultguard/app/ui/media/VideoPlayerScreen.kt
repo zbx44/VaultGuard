@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material3.Icon
@@ -43,6 +45,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.model.MediaSource
 
 /**
  * 应用内加密视频播放页：
@@ -58,6 +61,8 @@ fun VideoPlayerScreen(
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
     onBack: () -> Unit,
+    onAddToAlbum: () -> Unit,
+    onTrash: () -> Unit,
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -158,13 +163,33 @@ fun VideoPlayerScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (entry.durationMs > 0) {
-                    Text(
-                        text = formatDuration(entry.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
-                }
+                val meta = buildList {
+                    if (entry.durationMs > 0) add(formatDuration(entry.durationMs))
+                    add("来源：${MediaSource.label(entry.source, entry.name)}")
+                    if (entry.album.isNotBlank()) add("相册：${entry.album}")
+                    if (entry.tags.isNotEmpty()) add("标签：${entry.tags.joinToString("、")}")
+                }.joinToString(" · ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onAddToAlbum) {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = "加入相册",
+                    tint = Color.White
+                )
+            }
+            IconButton(onClick = onTrash) {
+                Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = "移入回收站",
+                    tint = Color.White
+                )
             }
             IconButton(onClick = onToggleFullscreen) {
                 Icon(

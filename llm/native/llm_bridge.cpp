@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -227,6 +228,90 @@ Java_com_vaultguard_llm_LlmNative_nativeDescribe(
         char buf[256];
         const int n = llama_token_to_piece(g.vocab, tok, buf, sizeof(buf), 0, true);
         if (n > 0) out.append(buf, (size_t) n);
+        if (out.find("<|im_end|>") != std::string::npos) break;
+
+        llama_batch_ext_clear(g.batch);
+        const int32_t idx = llama_batch_ext_add_token(g.batch, 0, tok);
+        if (idx < 0) break;
+        const llama_pos pos = n_past;
+        llama_batch_ext_set_pos(g.batch, idx, &pos);
+        llama_batch_ext_set_output_logits(g.batch, idx, true);
+        if (llama_process(g.lctx, LLAMA_PROCESS_TYPE_DECODE, g.batch) != 0) {
+            g.last_error = "生成阶段解码失败";
+            break;
+        }
+        n_past++;
+    }
+    return to_jstring(env, out);
+}
+
+// 纯文本生成（无图片）：按 Qwen3.5 非思考对话模板包装 prompt 后生成；成功返回文本，失败返回 null。
+JNIEXPORT jstring JNICALL
+Java_com_vaultguard_llm_LlmNative_nativeGenerate(
+        JNIEnv * env, jclass, jstring jPrompt, jint maxTokens) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    g.last_error.clear();
+    if (!g.model || !g.lctx) {
+        g.last_error = "模型尚未加载";
+        return nullptr;
+    }
+    const std::string user_text = jstr(env, jPrompt);
+    const std::string prompt =
+            "<|im_start|>user\n" + user_text + "<|im_end|>\n" +
+            "<|im_start|>assistant\n thinking\n\n</think>\n\n";
+
+    std::vector<llama_token> tokens(prompt.size() + 32);
+    int32_t n = llama_tokenize(g.vocab, prompt.c_str(), (int32_t) prompt.size(),
+                               tokens.data(), (int32_t) tokens.size(), true, true);
+    if (n < 0) {
+        tokens.resize((size_t) (-n));
+        n = llama_tokenize(g.vocab, prompt.c_str(), (int32_t) prompt.size(),
+                           tokens.data(), (int32_t) tokens.size(), true, true);
+    }
+    if (n <= 0) {
+        g.last_error = "提示词分词失败";
+        return nullptr;
+    }
+    tokens.resize((size_t) n);
+
+    llama_memory_clear(llama_get_memory(g.lctx), true);
+    llama_sampler_reset(g.smpl);
+    if (!g.batch) g.batch = llama_batch_ext_init(g.lctx);
+    if (!g.batch) {
+        g.last_error = "无法创建推理 batch";
+        return nullptr;
+    }
+
+    const int chunk_limit = g.n_batch > 0 ? g.n_batch : 512;
+    llama_pos n_past = 0;
+    for (int32_t off = 0; off < n; off += chunk_limit) {
+        const int32_t cnt = std::min(chunk_limit, n - off);
+        llama_batch_ext_clear(g.batch);
+        for (int32_t i = 0; i < cnt; ++i) {
+            const int32_t idx = llama_batch_ext_add_token(g.batch, 0, tokens[(size_t) (off + i)]);
+            if (idx < 0) {
+                g.last_error = "提示词批处理失败";
+                return nullptr;
+            }
+            const llama_pos pos = n_past + i;
+            llama_batch_ext_set_pos(g.batch, idx, &pos);
+            llama_batch_ext_set_output_logits(g.batch, idx, i == cnt - 1);
+        }
+        if (llama_process(g.lctx, LLAMA_PROCESS_TYPE_DECODE, g.batch) != 0) {
+            g.last_error = "提示词预填充失败（上下文可能过长）";
+            return nullptr;
+        }
+        n_past += cnt;
+    }
+
+    std::string out;
+    const int limit = maxTokens > 0 ? maxTokens : 256;
+    for (int i = 0; i < limit; ++i) {
+        const llama_token tok = llama_sampler_sample(g.smpl, g.lctx, -1);
+        if (llama_vocab_is_eog(g.vocab, tok)) break;
+        char buf[256];
+        const int k = llama_token_to_piece(g.vocab, tok, buf, sizeof(buf), 0, true);
+        if (k > 0) out.append(buf, (size_t) k);
         if (out.find("<|im_end|>") != std::string::npos) break;
 
         llama_batch_ext_clear(g.batch);

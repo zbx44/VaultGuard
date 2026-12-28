@@ -690,3 +690,116 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 
 ### 评审清单
 改完任何功能必须过：`testDebugUnitTest` + `assembleRelease` → 检查 APK 权限/签名（无网络、无 USE_BIOMETRIC）→ 旧版数据/备份兼容 → 更新 `ARCHITECTURE.md`、`PRODUCT.md`、`README.md` / `说明.md`（如需）→ **提交并推送到 `origin main`，确认远端与本地 HEAD 一致**。
+
+
+---
+
+## 13. AI 原生交互（v1.7.0）
+
+### 13.1 分层与文件
+
+```
+core/ai/action/ActionModels.kt      Intent、ActionArgs、ActionPlan、ActionDecision
+core/ai/action/ActionPlanParser.kt  严格 JSON 解析 + 白名单校验（只接受 3 个规划工具）
+core/ai/action/ActionPrompts.kt     few-shot 提示词（5 例）+ 重试提示词 + 用户文本清洗
+core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（执行/追问/兜底、重试一次）
+core/ai/tools/VaultService.kt       领域门面接口（UI 与 AI 共用；AI 只能通过它访问存储）
+core/ai/tools/ToolModels.kt         ToolSpec/ToolDomain/ToolStage/PendingAction/ResultCardData/ToolOutput
+core/ai/tools/ToolRegistry.kt       5 个工具（search_accounts/search_media/update_tags + 仅结果卡触发的 add_to_album/trash_media）
+core/ai/tools/ToolExecutor.kt       只读直接执行；写操作先待确认，confirm 后二次校验再执行
+core/ai/tools/Audit.kt              AuditEntry/AuditFile/AuditLog/InMemoryAuditLog
+core/ai/tools/RepositoryVaultService.kt  用 VaultRepository 实现 VaultService
+core/ai/tools/RepositoryAuditLog.kt      审计落盘实现
+core/ai/chat/ChatEngine.kt          handle / prepareAction / confirm / cancel → ChatTurn
+ui/chat/ChatViewModel.kt / ChatScreen.kt 聊天首屏状态与界面
+```
+
+AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`）、`chatEngine`。
+
+### 13.2 ActionPlan JSON schema
+
+```json
+{
+  "intent": "search_media",          // search_accounts | search_media | update_tags | unknown
+  "tool": "search_media",            // 必须与 intent 对应；unknown 时为 null
+  "args": { "mediaType": "any", "query": "身份证", "timeRange": "last_week", "limit": 20 },
+  "confidence": 0.82,                // 0..1，低于 0.6 由 ActionPlanner 改为追问
+  "needConfirm": false               // 只读工具被强制为 false；update_tags 被强制为 true
+}
+```
+
+- 顶层字段只允许 `intent/tool/args/confidence/needConfirm`，出现其他字段（如 `password`）直接拒绝。
+- 规划白名单：`search_accounts`（query/tag/limit）、`search_media`（mediaType/query/timeRange/albumId/tags/limit）、`update_tags`（mediaIds/add/remove）；`add_to_album`、`trash_media` 只允许由结果卡/确认卡触发，模型不能规划。
+- 参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore 一律拒绝；值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/`、反斜杠。`limit` 1..50，`mediaType` photo/video/any，`timeRange` today/last_week/last_month/last_year/all，标签 ≤20 个且每个 ≤20 字，`mediaIds` 形如 `[A-Za-z0-9._:-]{1,64}`。
+- 解析器兼容剥离 Markdown ```json 代码块与前后解释文字；任何异常返回 `PlanParseResult.Failure` 不抛出。
+- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。
+
+### 13.3 工具注册与新增工具
+
+每个工具是一个 `ToolSpec`：`name/description/domain/keywords/argSchema/readOnly/needConfirm/reversible/plannerVisible/stage/execute`。`execute: suspend (ActionArgs, VaultService) -> ToolExecution`，只允许调用 `VaultService`，不得接触 `File`、密钥或加密参数。
+
+新增工具步骤：
+1. 在 `ToolRegistry.companion` 增加常量名与 `normalize…Args` 校验（只接受白名单字段并做范围限制）；
+2. 在 `createDefault()` 追加 `ToolSpec`（只读 `readOnly=true`；写操作 `readOnly=false, needConfirm=true`，可撤销的设 `reversible=true`）；若希望模型能规划，还要把工具与参数加入 `ActionPlanParser.ALLOWED_TOOLS` 与 `TOOL_INTENTS`，否则设 `plannerVisible=false, stage=EXECUTE` 只由结果卡触发；
+3. 在 `VaultService` 增加领域方法（参数只用 ID、查询词、标签、时间范围、limit、mediaType 等非敏感字段），并在 `RepositoryVaultService` 用带过滤的 `VaultRepository` 方法实现（不要暴露文件路径）；
+4. 在 `ToolRegistry` 的 `execute…` 返回 `modelView`（只含安全字段的 JSON 字符串）+ `card: ResultCardData`（uiView）+ `text`（会进入聊天文本，禁止包含密码）；
+5. 在 `ToolRegistryTest` / `ToolExecutorTest` 增加白名单、范围、确认、审计用例，在 `ChatScreen` 为新的 `ResultCardData` 变体增加卡片渲染。
+
+### 13.4 确认与审计流程
+
+1. `ToolExecutor.invoke(tool, args, actor)`：`registry.validate` 失败→审计 `invalid` + 可读错误；`spec.readOnly`→执行并审计 `execute/ok`，返回 `modelView + uiView`；写工具→生成 `PendingAction`（`confirmationId`、摘要、`affectedIds/affectedLabels`、`reversible`、10 分钟 TTL），审计 `prepare/pending_confirm`，返回 `pending`（确认卡），**不执行**。
+2. 用户点「确认执行」→ `ToolExecutor.confirm(confirmationId, MANUAL)`：一次性取出（重复确认报「确认已失效或不存在」）；过期→审计 `expired`；再次 `validate` 白名单与参数；执行；成功审计 `confirm/ok`，失败审计 `confirm/error`。
+3. 用户点「取消」→ `ToolExecutor.cancel` 只移除待确认项并审计 `cancel/cancelled`。
+4. 审计条目字段：`timestamp/actor(AI|MANUAL|SYSTEM)/tool/action/argsSummary/objectIds/result/confirmationId`。`argsSummary` 来自 `ActionArgs.summary()`，只含白名单参数；`result` 为 `ok/pending_confirm/cancelled/expired/invalid:原因/error:原因`。**任何字段都不写入密码、卡号、证件号或密钥**。
+5. 审计存储：`vault/audit.enc.json`（独立于 `VaultFile`，不改现有密文格式），以 VMK 为密钥、AAD `vaultguard:audit:v1` 做 AES-256-GCM 加密；追加时读-改-写临时文件再原子改名，最多保留 300 条，文件超过 4 MiB 裁剪一半；导入备份时随 `mediaStore.purgeAll()` 一起删除。
+
+### 13.5 聊天首屏与账号卡隐私边界
+
+- `ChatEngine.handle` 返回 `ChatTurn(text, cards, pending, kind)`；`ChatViewModel` 映射为消息列表。`ChatScreen` 渲染消息气泡、账号卡、媒体卡、确认卡、执行结果卡、快捷指令与人工兜底入口（个人信息/加密相册/加密视频/导入 UC/回收站/设置）。
+- 账号卡（`AccountCard.fields`）中密码 `secret=true` 但**原值完整展示**，仅带「复制」按钮；`modelView`（JSON）只有 id/type/title/subtitle/tags，`ChatTurn.text` 与 AI 提示词/聊天记录都不包含密码值。用户问密码时，AI 只引导到账号卡由 UI 展示，不复述密码。
+- 锁库时 `ChatViewModel.onLocked()` 清空消息与图片缓存；`VaultViewModel.lock()` 同时取消 UC 导入任务并清空进度状态。
+
+### 13.6 本地模型文本生成扩展（与「不改 llmcore」约束的取舍）
+
+M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `describeImage`。为保持现有接口与行为不变，仅做**向后兼容的新增**：
+- `llm/native/llm_bridge.cpp` 新增导出 `Java_com_vaultguard_llm_LlmNative_nativeGenerate`（`llama_tokenize` 分词 → 分批 `llama_batch_ext_*` 预填充 → 采样到 EOG/`<|im_end|>`/maxTokens）；
+- `LlmNative.nativeGenerate`、`LlmService.MSG_GENERATE`/`handleGenerate`、`LlmClient.generateText(prompt, maxTokens)`；
+- App 侧 `LocalLlm.generateText(prompt, maxTokens)` 复用同一 `:llm` 进程与模型加载逻辑；无模型时抛中文异常由 ActionPlanner 走 `Fallback`。
+- 原有 `loadModel/describeImage/releaseModel/isStatus` 方法签名、IPC 消息编号（1~4）与行为完全不变；`libvaultllm.so` 重新编译后仍只导出 6 个 JNI 符号、仅 `arm64-v8a`。
+
+---
+
+## 14. UC 视频导入、回收站与播放页（v1.7.0）
+
+### 14.1 UC 导入支持范围
+
+| 输入形态 | 支持情况 | 说明 |
+| --- | --- | --- |
+| 单个可识别视频流文件（MP4 / TS / MKV / FLV / AVI / MPEG-PS 等，含明文的 `.dat`/`.uc`） | 支持 | 按内容嗅探（前 512 字节）；直接流式读取 `SafDocuments.openInputStream` |
+| SAF 文件夹内 `m3u8 + ts` 分片集 | 支持 | 必须使用 `OpenDocumentTree` 授权文件夹；解析相对路径，分片必须在同一文件夹 |
+| 标准 HLS `AES-128`（`#EXT-X-KEY:METHOD=AES-128`） | 支持 | 密钥来自与 m3u8 同目录的 `URI` 指向文件，或用户在导入页手动选择；接受 16 字节原始密钥或 32 位十六进制文本；缺省 IV 按分片序号（RFC 8216）推导 |
+| 非标准加密（`SAMPLE-AES` 等）、`#EXT-X-MAP`（fMP4）、`#EXT-X-BYTERANGE`、主播放列表（`#EXT-X-STREAM-INF`） | 不支持，明确降级 | 抛出 `UcUnsupportedException`，UI 弹窗提示「请先在 UC 浏览器中导出为 MP4 再导入」 |
+| 网络分片 / 网络密钥地址 | 不支持 | 离线产品不联网，提示导出 MP4 |
+| UC 私有加密格式 | 不支持（不逆向） | 内容嗅探失败 → 统一引导「从 UC 导出为 MP4」，不静默失败 |
+
+实现文件：`core/uc/HlsPlaylist.kt`（`HlsPlaylistParser`、`Aes128Key`）、`UcFormatDetector.kt`、`UcImporter.kt`（纯 Kotlin 可 JVM 单测）、`UcAndroid.kt`（SAF 列表/读取、`UcFolderResolver`、`UcLocalScan`）、`UcErrors.kt`；仓储存根 `VaultRepository.importUcVideo(context, request, userKeyBytes, onProgress)`；界面 `ui/uc/UcImportScreen.kt`、`VaultViewModel.importUcVideo/cancelUcImport`。
+
+导入流程：`UcImporter` 用 `HlsConcatInputStream` 顺序合并分片（AES-128 分片用 `CipherInputStream` 流式解密，同一时刻只保留一个分片流）或包装单文件输入流，直接输入 `VideoCrypto.encryptToFile(..., CHUNK_SIZE=1 MiB)` 写入 `<id>.enc.tmp`，完成后 `renameTo(<id>.enc)`；全程不写明文临时文件。`importUcVideo` 在写索引前若异常/取消（`coroutineContext.ensureActive()` 抛出 `CancellationException`）会删除 `.tmp`、目标密文与缩略图，不写入媒体索引（无半成品条目）。入库元数据：`source=MediaSource.UC`、`tags=["UC"]`、`mime=video/mp2t`（分片合并）或按文件名推断、`durationMs` 来自 `#EXTINF` 累加或 `MediaMetadataRetriever`、单文件额外生成加密首帧缩略图；合并流无源 URI，列表用占位图标。密文即标准 SYV1，播放复用 `VideoDataSource` + ExoPlayer（随机 seek、暂停恢复、锁库后重新解锁再打开继续播放，无明文临时文件）。
+
+`UcLocalScan` 仅尝试列出 `/storage/emulated/0/UCDownloads` 等候选目录文件名作提示；Android 11+ 通常无权读取，扫描为空不影响 SAF 流程，也不会申请 `MANAGE_EXTERNAL_STORAGE`。
+
+### 14.2 如何新增其他浏览器来源
+
+1. 在 `MediaSource` 增加常量与中文 label（如 `BAIDU -> "百度"`），`MediaEntry.source` 写入新值，`MediaSource.label` 兜底规则同步；
+2. 若导出形态是标准单文件 MP4/TS，直接复用现有「选择单个视频文件」与 `UcImporter.importSingle`，无需新代码；
+3. 若导出形态是标准 HLS（m3u8+ts，含或含标准 AES-128），直接复用 `HlsPlaylistParser + UcImporter.importHls + UcFolderResolver`；若目录结构/索引扩展名不同（如 `.m3u`、`.txt`），在 `UcImportScreen` 的 m3u8 过滤与 `VaultRepository.importUcVideo` 的扩展名替换处按来源放宽；
+4. 若来源有自己的清单格式（JSON 等），在 `core/uc/` 新增解析器输出 `HlsPlaylist`/分片序列即可复用同一加密管道；若为私有加密，保持「不逆向」原则，仅给降级提示文案；
+5. 在 `UcImportScreen`（或新增来源入口）补按钮，文案写明「请先从 XX 导出为 MP4」；
+6. 为嗅探规则/解析器/回滚逻辑补 JVM 单测（参考 `UcImportTest`），并更新本节与 `说明.md`。
+
+### 14.3 回收站
+
+- `MediaEntry` 新增 `deletedAt: Long = 0`、`tags`、`source`、`album`（均为带默认值的兼容字段）；`isTrashed` 为 `deletedAt > 0`。
+- `VaultRepository.trashMedia(ids)` 只写 `deletedAt`（可恢复）；`restoreTrash(ids)` 清零；`emptyTrash()` 先落盘新索引再删密文与缩略图。相册/视频列表（`allEntries`）、AI 可搜索媒体（`searchableMedia`）、查重、备份打包均过滤已移入回收站的条目。
+- UI 删除入口（相册网格、查看页、视频列表、播放页、聊天卡片确认卡）统一调用 `trashMedia`/`trash_media`；回收站页 `ui/media/TrashScreen.kt` 支持逐条恢复与清空。条目图片备注仍为永久删除（绑定条目，不进入回收站）。
+- 播放页顶部显示来源（UC / 夸克 / 本机）、标签与相册，提供「加入相册」（弹窗输入相册名，写入 `album`）与「移入回收站」（确认后 trash，可撤销）。

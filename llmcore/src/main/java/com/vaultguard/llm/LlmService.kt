@@ -53,6 +53,7 @@ class LlmService : Service() {
                     when (what) {
                         MSG_LOAD -> handleLoad(data, out)
                         MSG_DESCRIBE -> handleDescribe(data, out)
+                        MSG_GENERATE -> handleGenerate(data, out)
                         MSG_RELEASE -> {
                             LlmNative.nativeRelease()
                             loadedModel = null
@@ -134,6 +135,16 @@ class LlmService : Service() {
         out.putString(KEY_TEXT, text)
     }
 
+    private fun handleGenerate(data: Bundle, out: Bundle) {
+        if (!LlmNative.nativeIsLoaded()) error("模型尚未加载")
+        val prompt = data.getString(KEY_PROMPT) ?: error("缺少提示词")
+        val maxTokens = data.getInt(KEY_MAX_TOKENS, 256)
+        val text = LlmNative.nativeGenerate(prompt, maxTokens)
+            ?: error(LlmNative.nativeLastError().ifBlank { "本地模型推理失败" })
+        out.putBoolean(KEY_OK, true)
+        out.putString(KEY_TEXT, text)
+    }
+
     companion object {
         private const val TAG = "LlmService"
 
@@ -141,6 +152,7 @@ class LlmService : Service() {
         const val MSG_DESCRIBE = 2
         const val MSG_RELEASE = 3
         const val MSG_STATUS = 4
+        const val MSG_GENERATE = 5
 
         const val KEY_OK = "ok"
         const val KEY_ERROR = "error"
