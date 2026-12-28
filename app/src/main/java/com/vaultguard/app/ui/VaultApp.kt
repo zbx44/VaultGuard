@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -61,10 +62,13 @@ import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.chat.ChatHistoryScreen
+import com.vaultguard.app.ui.chat.ChatPhotoPickerScreen
 import com.vaultguard.app.ui.chat.ChatScreen
 import com.vaultguard.app.ui.chat.ChatViewModel
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
+import com.vaultguard.app.ui.common.ExternalLaunchNotifier
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.DuplicateScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
@@ -102,13 +106,14 @@ private sealed interface Route {
     data object Trash : Route
     data object UcImport : Route
     data object ChatHistory : Route
+    data object ChatPhotoPicker : Route
     data object AuditLog : Route
     data object OrganizeAlbum : Route
 }
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory -> Route.Home
+    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
     Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
     Route.AuditLog -> Route.Settings
     is Route.MediaViewer, Route.Duplicates -> Route.Media
@@ -136,6 +141,7 @@ private fun Route.title(): String = when (this) {
     Route.Trash -> "回收站"
     Route.UcImport -> "导入 UC 视频"
     Route.ChatHistory -> "聊天记录"
+    Route.ChatPhotoPicker -> "选择照片"
     Route.AuditLog -> "最近操作"
 }
 
@@ -221,6 +227,10 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
         controller.isAppearanceLightNavigationBars = lightBackground
     }
 
+    val externalNotifier = remember(viewModel) {
+        ExternalLaunchNotifier { viewModel.onExternalLauncherStarted() }
+    }
+    CompositionLocalProvider(LocalExternalLaunchNotifier provides externalNotifier) {
     Scaffold(
         containerColor = when (route) {
             Route.Unlock -> BrandColors.InkDeep
@@ -312,6 +322,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onSend = { chatViewModel.send() },
                     onAttachImage = { uri, tempFile -> chatViewModel.attachImage(uri, tempFile) },
                     onClearAttachment = { chatViewModel.clearAttachment() },
+                    onOpenPhotoPicker = { route = Route.ChatPhotoPicker },
                     onOpenHistory = { route = Route.ChatHistory },
                     onConfirm = { chatViewModel.confirm(it) },
                     onCancel = { chatViewModel.cancel(it) },
@@ -344,6 +355,14 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     entries = chatState.history,
                     busy = chatState.thinking,
                     onClear = { chatViewModel.clearHistory() }
+                )
+
+                Route.ChatPhotoPicker -> ChatPhotoPickerScreen(
+                    onPick = { uri ->
+                        chatViewModel.attachImage(uri, null)
+                        route = Route.Home
+                    },
+                    onMessage = { viewModel.showToast(it) }
                 )
 
                 Route.List -> VaultListScreen(
@@ -605,6 +624,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 }
             }
         }
+    }
     }
 
     pendingNoteDelete?.let { (itemId, entry) ->

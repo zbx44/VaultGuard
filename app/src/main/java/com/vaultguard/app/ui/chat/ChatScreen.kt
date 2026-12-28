@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -47,6 +48,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +89,7 @@ import com.vaultguard.app.core.model.MediaSource
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.PillBadge
 import com.vaultguard.app.ui.media.formatBytes
 import com.vaultguard.app.ui.media.formatDuration
@@ -101,6 +105,7 @@ fun ChatScreen(
     onSend: () -> Unit,
     onAttachImage: (Uri, File?) -> Unit,
     onClearAttachment: () -> Unit,
+    onOpenPhotoPicker: () -> Unit,
     onOpenHistory: () -> Unit,
     onConfirm: (Long) -> Unit,
     onCancel: (Long) -> Unit,
@@ -122,10 +127,9 @@ fun ChatScreen(
     var albumInput by remember { mutableStateOf("") }
     var tagInput by remember { mutableStateOf("") }
     var cameraFile by remember { mutableStateOf<File?>(null) }
+    var attachMenu by remember { mutableStateOf(false) }
+    val externalNotifier = LocalExternalLaunchNotifier.current
 
-    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onAttachImage(uri, null)
-    }
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraFile
         cameraFile = null
@@ -290,52 +294,72 @@ fun ChatScreen(
             }
         }
 
-        // 输入框（左侧选择照片/拍照，右侧发送）
+        // 输入框（左侧「+」选择照片/拍照，右侧发送）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                .padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = { pickImageLauncher.launch(arrayOf("image/*")) },
-                enabled = !state.thinking
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PhotoLibrary,
-                    contentDescription = "选择照片",
-                    tint = if (state.thinking) {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
-                )
-            }
-            IconButton(
-                onClick = {
-                    val dir = File(context.cacheDir, "note-camera").apply { mkdirs() }
-                    val file = File(dir, "chat-${UUID.randomUUID()}.jpg")
-                    cameraFile = file
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    takePictureLauncher.launch(uri)
-                },
-                enabled = !state.thinking
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AddAPhoto,
-                    contentDescription = "拍照",
-                    tint = if (state.thinking) {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
-                )
+            Box {
+                IconButton(
+                    onClick = { attachMenu = true },
+                    enabled = !state.thinking
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "添加照片",
+                        tint = if (state.thinking) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                }
+                DropdownMenu(
+                    expanded = attachMenu,
+                    onDismissRequest = { attachMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("选择照片") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            attachMenu = false
+                            onOpenPhotoPicker()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("拍照") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.AddAPhoto,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            attachMenu = false
+                            val dir = File(context.cacheDir, "note-camera").apply { mkdirs() }
+                            val file = File(dir, "chat-${UUID.randomUUID()}.jpg")
+                            cameraFile = file
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                            externalNotifier.onLaunch()
+                            takePictureLauncher.launch(uri)
+                        }
+                    )
+                }
             }
             OutlinedTextField(
                 value = state.input,
                 onValueChange = onInputChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("找 GitHub 账号，或选照片后说：把这个加到个人信息") },
+                placeholder = { Text("发消息，或点 + 选照片后说：加到个人信息") },
                 maxLines = 3,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),

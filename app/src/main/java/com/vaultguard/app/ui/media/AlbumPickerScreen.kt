@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.storage.AlbumImage
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.common.AppButton
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 
 /**
  * App 内置相册多选页。
@@ -70,6 +71,7 @@ fun AlbumPickerScreen(
     hintText: String = "照片仅在本机处理：勾选后先加密存入私语，再请求系统删除相册原图。"
 ) {
     val context = LocalContext.current
+    val externalNotifier = LocalExternalLaunchNotifier.current
     val permission = remember { MediaAlbumService.requiredReadPermission() }
     var granted by remember { mutableStateOf(MediaAlbumService.hasReadPermission(context)) }
     var images by remember { mutableStateOf<List<AlbumImage>>(emptyList()) }
@@ -162,7 +164,7 @@ fun AlbumPickerScreen(
                             Text("授予相册访问权限")
                         }
                         Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { systemPicker.launch("image/*") }) {
+                        TextButton(onClick = { externalNotifier.onLaunch(); systemPicker.launch("image/*") }) {
                             Text("改用系统相册选择器")
                         }
                     }
@@ -186,7 +188,7 @@ fun AlbumPickerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(12.dp))
-                        TextButton(onClick = { systemPicker.launch("image/*") }) {
+                        TextButton(onClick = { externalNotifier.onLaunch(); systemPicker.launch("image/*") }) {
                             Text("改用系统相册选择器")
                         }
                     }

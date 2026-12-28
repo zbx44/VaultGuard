@@ -89,9 +89,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
 
+    private companion object {
+        /** 外部选择器返回豁免自动锁定的最长时限，超过后按正常规则重新锁定 */
+        const val EXTERNAL_FLOW_GRACE_MS = 15 * 60 * 1000L
+    }
+
     private var toastJob: Job? = null
     private var clipboardJob: Job? = null
     private var backgroundElapsedRealtime: Long = 0L
+    /** 最近一次启动系统选择器/相机等外部界面的时间（用于豁免该次返回时的自动锁定） */
+    private var externalLaunchElapsedRealtime: Long = 0L
     private val thumbnailCache = mutableMapOf<String, ImageBitmap>()
 
     init {
@@ -899,6 +906,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun videoDataSourceFactory(id: String): DataSource.Factory =
         DataSource.Factory { repository.newVideoDataSource(id) }
 
+    /** 系统选择器 / 相机 / 文件夹选择即将打开：标记本次外部流程，返回时豁免一次自动锁定 */
+    fun onExternalLauncherStarted() {
+        externalLaunchElapsedRealtime = SystemClock.elapsedRealtime()
+    }
+
     fun onAppBackground() {
         if (_uiState.value.unlocked) {
             backgroundElapsedRealtime = SystemClock.elapsedRealtime()
@@ -907,8 +919,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForeground() {
         if (backgroundElapsedRealtime == 0L) return
-        val elapsedSeconds = (SystemClock.elapsedRealtime() - backgroundElapsedRealtime) / 1000L
+        val now = SystemClock.elapsedRealtime()
+        val elapsedSeconds = (now - backgroundElapsedRealtime) / 1000L
         backgroundElapsedRealtime = 0L
+        val launchedAt = externalLaunchElapsedRealtime
+        externalLaunchElapsedRealtime = 0L
+        // 从系统选择器/相机返回：本次不自动锁定（否则「立即锁定」下选完照片/文件夹回来会直接进密码页）
+        if (launchedAt != 0L && now - launchedAt <= EXTERNAL_FLOW_GRACE_MS) {
+            return
+        }
         val limit = _uiState.value.autoLockSeconds
         if (limit == 0 || elapsedSeconds >= limit) {
             lock()
@@ -917,6 +936,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lock() {
+        externalLaunchElapsedRealtime = 0L
         repository.lock()
         clearImageCache()
         ucJob?.cancel()

@@ -95,6 +95,7 @@ import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.PillBadge
 import com.vaultguard.app.ui.common.SectionCard
 import com.vaultguard.app.ui.common.VaultTextField
@@ -422,6 +423,7 @@ fun ItemEditorScreen(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
+    val externalNotifier = LocalExternalLaunchNotifier.current
     val scope = rememberCoroutineScope()
     var item by remember(initial) { mutableStateOf(initial ?: VaultItem()) }
     var reveal by remember { mutableStateOf(false) }
@@ -738,6 +740,7 @@ fun ItemEditorScreen(
                         )
                         cameraFiles[uri.toString()] = file
                         pendingCameraUri = uri
+                        externalNotifier.onLaunch()
                         takePictureLauncher.launch(uri)
                     },
                     icon = Icons.Rounded.AddAPhoto,

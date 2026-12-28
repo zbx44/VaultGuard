@@ -69,6 +69,7 @@ import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.PillBadge
 import java.util.Locale
 
@@ -347,6 +348,7 @@ fun VideoPickerScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val externalNotifier = LocalExternalLaunchNotifier.current
     val permission = remember { MediaAlbumService.requiredVideoPermission() }
     var granted by remember { mutableStateOf(MediaAlbumService.hasVideoReadPermission(context)) }
     var onlyQuark by remember { mutableStateOf(true) }
@@ -423,7 +425,10 @@ fun VideoPickerScreen(
             Spacer(Modifier.width(8.dp))
             PickerPill(text = "全部视频", selected = !onlyQuark) { onlyQuark = false }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { systemPicker.launch(arrayOf("video/*")) }) {
+            TextButton(onClick = {
+                externalNotifier.onLaunch()
+                systemPicker.launch(arrayOf("video/*"))
+            }) {
                 Icon(
                     Icons.Rounded.FolderOpen,
                     contentDescription = null,
@@ -461,7 +466,10 @@ fun VideoPickerScreen(
                             Text("授予视频访问权限")
                         }
                         Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { systemPicker.launch(arrayOf("video/*")) }) {
+                        TextButton(onClick = {
+                            externalNotifier.onLaunch()
+                            systemPicker.launch(arrayOf("video/*"))
+                        }) {
                             Text("改用系统文件选择器")
                         }
                     }
@@ -497,7 +505,10 @@ fun VideoPickerScreen(
                                 Text("查看全部视频")
                             }
                         }
-                        TextButton(onClick = { systemPicker.launch(arrayOf("video/*")) }) {
+                        TextButton(onClick = {
+                            externalNotifier.onLaunch()
+                            systemPicker.launch(arrayOf("video/*"))
+                        }) {
                             Text("改用系统文件选择器")
                         }
                     }

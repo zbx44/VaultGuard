@@ -46,6 +46,7 @@ import com.vaultguard.app.ui.VaultUiState
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.IconTile
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.PasswordStrengthBar
 import com.vaultguard.app.ui.common.SectionCard
 import com.vaultguard.app.ui.common.VaultTextField
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onDeleteLlmModels: () -> Unit,
     onOpenAudit: () -> Unit
 ) {
+    val externalNotifier = LocalExternalLaunchNotifier.current
     var oldPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
     var confirmPwd by remember { mutableStateOf("") }
@@ -199,7 +201,10 @@ fun SettingsScreen(
             )
             AppButton(
                 text = if (state.llmStatus.installed) "更换模型文件" else "导入模型文件（GGUF + mmproj）",
-                onClick = { llmModelLauncher.launch(arrayOf("*/*")) },
+                onClick = {
+                    externalNotifier.onLaunch()
+                    llmModelLauncher.launch(arrayOf("*/*"))
+                },
                 enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -280,6 +285,7 @@ fun SettingsScreen(
                     text = "保存到文件",
                     onClick = {
                         val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                        externalNotifier.onLaunch()
                         exportLauncher.launch("siyu-$stamp.vault")
                     },
                     modifier = Modifier.weight(1f)
@@ -287,7 +293,10 @@ fun SettingsScreen(
             }
             AppOutlinedButton(
                 text = "导入加密备份（将覆盖当前保险箱）",
-                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                onClick = {
+                    externalNotifier.onLaunch()
+                    importLauncher.launch(arrayOf("*/*"))
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         }

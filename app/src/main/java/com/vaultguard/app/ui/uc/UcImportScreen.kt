@@ -46,6 +46,7 @@ import com.vaultguard.app.core.uc.UcInputKind
 import com.vaultguard.app.core.uc.UcLocalScan
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
+import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.SectionCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,6 +68,7 @@ fun UcImportScreen(
     onCancelImport: () -> Unit
 ) {
     val context = LocalContext.current
+    val externalNotifier = LocalExternalLaunchNotifier.current
     var keyBytes by remember { mutableStateOf<ByteArray?>(null) }
     var keyName by remember { mutableStateOf<String?>(null) }
     var treeUri by remember { mutableStateOf<Uri?>(null) }
@@ -164,7 +166,10 @@ fun UcImportScreen(
             AppButton(
                 text = "选择文件夹",
                 icon = Icons.Rounded.FolderOpen,
-                onClick = { folderLauncher.launch(null) },
+                onClick = {
+                    externalNotifier.onLaunch()
+                    folderLauncher.launch(null)
+                },
                 enabled = progress == null,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -212,7 +217,10 @@ fun UcImportScreen(
             AppOutlinedButton(
                 text = "选择单个视频文件",
                 icon = Icons.Rounded.VideoLibrary,
-                onClick = { fileLauncher.launch(arrayOf("*/*")) },
+                onClick = {
+                    externalNotifier.onLaunch()
+                    fileLauncher.launch(arrayOf("*/*"))
+                },
                 enabled = progress == null,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -236,7 +244,10 @@ fun UcImportScreen(
             }
             AppOutlinedButton(
                 text = if (keyBytes == null) "选择密钥文件" else "更换密钥文件",
-                onClick = { keyLauncher.launch(arrayOf("*/*")) },
+                onClick = {
+                    externalNotifier.onLaunch()
+                    keyLauncher.launch(arrayOf("*/*"))
+                },
                 enabled = progress == null,
                 modifier = Modifier.fillMaxWidth()
             )

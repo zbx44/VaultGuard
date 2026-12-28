@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.8.0（versionCode 14）
+> 版本基线：v1.8.1（versionCode 15）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-28。
 
@@ -755,7 +755,9 @@ AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecut
 
 ### 13.5 聊天首屏与账号卡隐私边界
 
-- `ChatEngine.handle` 返回 `ChatTurn(text, cards, pending, kind)`；`ChatViewModel` 映射为消息列表。`ChatScreen` 渲染消息气泡、账号卡、媒体卡、确认卡、执行结果卡、快捷指令与人工兜底入口（个人信息/加密相册/加密视频/导入 UC/回收站/设置）。
+- `ChatEngine.handle` 返回 `ChatTurn(text, cards, pending, kind)`；`ChatViewModel` 映射为消息列表。`ChatScreen` 渲染消息气泡、账号卡、媒体卡、确认卡、执行结果卡与人工兜底入口（个人信息/加密相册/加密视频/回收站）；输入行左侧单个「+」按钮弹出「选择照片 / 拍照」菜单。
+- v1.8.1：聊天选图改为应用内照片网格 `ChatPhotoPickerScreen`（读取 `MediaStore.Images`，权限 `READ_MEDIA_IMAGES`/`READ_EXTERNAL_STORAGE`，点选即返回聊天页作为待发送附件），不再经过系统文件选择器——规避部分华为/鸿蒙文件选择器首次进入缩略图空白、以及选图回来被自动锁定打断；拍照仍走系统相机（`TakePicture` + FileProvider `note-camera/`）。
+- v1.8.1 外部界面豁免：`ui/common/ExternalFlow.kt` 提供 `LocalExternalLaunchNotifier`，由 `VaultApp` 注入 `VaultViewModel.onExternalLauncherStarted()`；所有会打开系统选择器/相机/文件选择器的按钮在 `launch` 前调用 `onLaunch()`，`VaultViewModel.onAppForeground()` 检测到 15 分钟内刚启动过外部界面时跳过这一次自动锁定（`lock()` 重置标记）——否则在「立即锁定」设置下选完照片/文件夹返回就会直接回到密码页。
 - 账号卡（`AccountCard.fields`）中密码 `secret=true` 但**原值完整展示**，仅带「复制」按钮；`modelView`（JSON）只有 id/type/title/subtitle/tags，`ChatTurn.text` 与 AI 提示词/聊天记录都不包含密码值。用户问密码时，AI 只引导到账号卡由 UI 展示，不复述密码。
 - 锁库时 `ChatViewModel.onLocked()` 清空消息与图片缓存；`VaultViewModel.lock()` 同时取消 UC 导入任务并清空进度状态。
 
@@ -776,8 +778,8 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 | 输入形态 | 支持情况 | 说明 |
 | --- | --- | --- |
 | 单个可识别视频流文件（MP4 / TS / MKV / FLV / AVI / MPEG-PS 等，含明文的 `.dat`/`.uc`） | 支持 | 按内容嗅探（前 512 字节）；直接流式读取 `SafDocuments.openInputStream` |
-| SAF 文件夹内 `m3u8 + ts` 分片集 | 支持 | 必须使用 `OpenDocumentTree` 授权文件夹；解析相对路径，分片必须在同一文件夹 |
-| 标准 HLS `AES-128`（`#EXT-X-KEY:METHOD=AES-128`） | 支持 | 密钥来自与 m3u8 同目录的 `URI` 指向文件，或用户在导入页手动选择；接受 16 字节原始密钥或 32 位十六进制文本；缺省 IV 按分片序号（RFC 8216）推导 |
+| SAF 文件夹内 `m3u8 + ts` 分片集 | 支持 | 必须使用 `OpenDocumentTree` 授权文件夹；解析相对路径：分片与密钥可在 m3u8 同目录，也可在 m3u8 同级的子目录（如 `xxx.m3u8` + `xxx.m3u8_contents/0`、`0.key`，UC 新版导出结构）；子目录按需列举并缓存 |
+| 标准 HLS `AES-128`（`#EXT-X-KEY:METHOD=AES-128`） | 支持 | 密钥来自与 m3u8 同目录（或同级子目录）的 `URI` 指向文件，或用户在导入页手动选择；接受 16 字节原始密钥或 32 位十六进制文本；缺省 IV 按分片序号（RFC 8216）推导 |
 | 非标准加密（`SAMPLE-AES` 等）、`#EXT-X-MAP`（fMP4）、`#EXT-X-BYTERANGE`、主播放列表（`#EXT-X-STREAM-INF`） | 不支持，明确降级 | 抛出 `UcUnsupportedException`，UI 弹窗提示「请先在 UC 浏览器中导出为 MP4 再导入」 |
 | 网络分片 / 网络密钥地址 | 不支持 | 离线产品不联网，提示导出 MP4 |
 | UC 私有加密格式 | 不支持（不逆向） | 内容嗅探失败 → 统一引导「从 UC 导出为 MP4」，不静默失败 |
@@ -785,6 +787,8 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 实现文件：`core/uc/HlsPlaylist.kt`（`HlsPlaylistParser`、`Aes128Key`）、`UcFormatDetector.kt`、`UcImporter.kt`（纯 Kotlin 可 JVM 单测）、`UcAndroid.kt`（SAF 列表/读取、`UcFolderResolver`、`UcLocalScan`）、`UcErrors.kt`；仓储存根 `VaultRepository.importUcVideo(context, request, userKeyBytes, onProgress)`；界面 `ui/uc/UcImportScreen.kt`、`VaultViewModel.importUcVideo/cancelUcImport`。
 
 导入流程：`UcImporter` 用 `HlsConcatInputStream` 顺序合并分片（AES-128 分片用 `CipherInputStream` 流式解密，同一时刻只保留一个分片流）或包装单文件输入流，直接输入 `VideoCrypto.encryptToFile(..., CHUNK_SIZE=1 MiB)` 写入 `<id>.enc.tmp`，完成后 `renameTo(<id>.enc)`；全程不写明文临时文件。`importUcVideo` 在写索引前若异常/取消（`coroutineContext.ensureActive()` 抛出 `CancellationException`）会删除 `.tmp`、目标密文与缩略图，不写入媒体索引（无半成品条目）。入库元数据：`source=MediaSource.UC`、`tags=["UC"]`、`mime=video/mp2t`（分片合并）或按文件名推断、`durationMs` 来自 `#EXTINF` 累加或 `MediaMetadataRetriever`、单文件额外生成加密首帧缩略图；合并流无源 URI，列表用占位图标。密文即标准 SYV1，播放复用 `VideoDataSource` + ExoPlayer（随机 seek、暂停恢复、锁库后重新解锁再打开继续播放，无明文临时文件）。
+
+`UcFolderResolver`（v1.8.1）解析顺序：① 按 SAF 文档 ID 精确匹配（m3u8 同目录文件）；② 将相对路径按 `/` 分段，从所选文件夹（即 m3u8 所在目录）沿名称逐级进入子目录查找（`SafDocuments.listChildren(context, treeUri, parentDocId)` 列出任意子目录，结果按目录 ID 缓存，避免 500+ 分片重复查询）；③ 最后在所选文件夹根目录按文件名兜底。密钥 URI 复用同一解析器，因此 `xxx.m3u8_contents/0.key` 也能自动定位。
 
 `UcLocalScan` 仅尝试列出 `/storage/emulated/0/UCDownloads` 等候选目录文件名作提示；Android 11+ 通常无权读取，扫描为空不影响 SAF 流程，也不会申请 `MANAGE_EXTERNAL_STORAGE`。
 
