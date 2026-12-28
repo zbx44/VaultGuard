@@ -22,9 +22,9 @@ class ToolRegistryTest {
     }
 
     @Test
-    fun defaultRegistryRegistersFiveToolsAndOnlyThreePlannerVisible() {
+    fun defaultRegistryRegistersSixToolsAndOnlyThreePlannerVisible() {
         assertEquals(
-            setOf("search_accounts", "search_media", "update_tags", "add_to_album", "trash_media"),
+            setOf("search_accounts", "search_media", "update_tags", "add_to_album", "trash_media", "create_account"),
             registry.all().map { it.name }.toSet()
         )
         assertEquals(
@@ -37,7 +37,10 @@ class ToolRegistryTest {
         assertTrue(registry.spec("update_tags")!!.reversible)
         assertTrue(registry.spec("trash_media")!!.needConfirm)
         assertTrue(registry.spec("add_to_album")!!.needConfirm)
+        assertTrue(registry.spec("create_account")!!.needConfirm)
+        assertTrue(!registry.spec("create_account")!!.plannerVisible)
         assertEquals(ToolDomain.ACCOUNT, registry.spec("search_accounts")!!.domain)
+        assertEquals(ToolDomain.ACCOUNT, registry.spec("create_account")!!.domain)
         assertEquals(ToolDomain.MEDIA, registry.spec("search_media")!!.domain)
     }
 
@@ -93,5 +96,33 @@ class ToolRegistryTest {
         assertTrue(invalid("trash_media", ActionArgs()).contains("mediaIds"))
         val albumArgs = ok("add_to_album", ActionArgs(mediaIds = listOf("m-1"), album = " 旅行 "))
         assertEquals("旅行", albumArgs.album)
+    }
+
+    @Test
+    fun validatesCreateAccountTool() {
+        assertTrue(invalid("create_account", ActionArgs()).contains("缺少"))
+        assertTrue(invalid("create_account", ActionArgs(itemType = "otp", title = "x")).contains("itemType"))
+        assertTrue(invalid("create_account", ActionArgs(itemType = "password", password = "x".repeat(201))).contains("password"))
+        // 其他工具不接受条目字段
+        assertTrue(invalid("search_accounts", ActionArgs(query = "x", title = "y")).contains("不支持参数"))
+
+        val card = ok(
+            "create_account",
+            ActionArgs(itemType = "card", bankName = " 招商银行 ", cardNumber = " 6225 8800 1234 5678 ", cardHolder = " 张三 ")
+        )
+        assertEquals("card", card.itemType)
+        assertEquals("招商银行银行卡", card.title)
+        assertEquals("6225 8800 1234 5678", card.cardNumber)
+        assertEquals("张三", card.cardHolder)
+
+        val pwd = ok("create_account", ActionArgs(itemType = "password", title = " 微信 ", username = " wx_abc ", password = " p@ss "))
+        assertEquals("password", pwd.itemType)
+        assertEquals("微信", pwd.title)
+        assertEquals(" p@ss ", pwd.password)
+
+        val identity = ok("create_account", ActionArgs(itemType = "identity", realName = " 李四 ", idNumber = " 110101199001011234 "))
+        assertEquals("identity", identity.itemType)
+        assertEquals("李四 证件", identity.title)
+        assertEquals("110101199001011234", identity.idNumber)
     }
 }

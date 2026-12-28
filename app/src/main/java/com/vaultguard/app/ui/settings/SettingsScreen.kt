@@ -64,7 +64,8 @@ fun SettingsScreen(
     onImport: (Uri, CharArray, (Boolean) -> Unit) -> Unit,
     onImportLlmModels: (List<Uri>) -> Unit,
     onReleaseLlmMemory: () -> Unit,
-    onDeleteLlmModels: () -> Unit
+    onDeleteLlmModels: () -> Unit,
+    onOpenAudit: () -> Unit
 ) {
     var oldPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
@@ -130,6 +131,19 @@ fun SettingsScreen(
                 text = "磁盘仅存密文；主密码不存储、不上传、无法找回，请勿遗忘。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        SectionCard("操作记录") {
+            Text(
+                text = "查看 AI 在保险箱里做过的查询，以及每次确认执行 / 取消操作的审计记录（记录中不含密码等敏感值）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AppOutlinedButton(
+                text = "最近操作",
+                onClick = onOpenAudit,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 

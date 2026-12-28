@@ -12,7 +12,9 @@ enum class ArgType { STRING, INT, STRING_LIST }
 data class ToolExecution(
     val modelView: String,
     val card: ResultCardData? = null,
-    val text: String
+    val text: String,
+    /** 新建对象（如 create_account）的 ID；仅内存中回传给 UI，用于附加图片备注等后续操作 */
+    val createdId: String? = null
 )
 
 /** 工具返回给 UI 的结果卡片数据（uiView） */
@@ -69,5 +71,6 @@ data class ToolOutput(
     val uiView: ResultCardData? = null,
     val pending: PendingAction? = null,
     val text: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val createdId: String? = null
 )

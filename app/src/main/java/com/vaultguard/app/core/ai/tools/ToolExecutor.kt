@@ -49,7 +49,8 @@ class ToolExecutor(
             tool = spec.name,
             modelView = execution.modelView,
             uiView = execution.card,
-            text = execution.text
+            text = execution.text,
+            createdId = execution.createdId
         )
     }
 
@@ -113,13 +114,14 @@ class ToolExecutor(
             log(action.tool, "confirm", action.args.summary(), action.affectedIds, "error:${t.message ?: "未知错误"}", actor, confirmationId)
             return ToolOutput(false, action.tool, error = "执行失败：${t.message ?: "未知错误"}")
         }
-        log(action.tool, "confirm", action.args.summary(), action.affectedIds, "ok", actor, confirmationId)
+        log(action.tool, "confirm", action.args.summary(), action.affectedIds + listOfNotNull(execution.createdId), "ok", actor, confirmationId)
         return ToolOutput(
             ok = true,
             tool = action.tool,
             modelView = execution.modelView,
             uiView = execution.card,
-            text = execution.text
+            text = execution.text,
+            createdId = execution.createdId
         )
     }
 
@@ -141,6 +143,7 @@ class ToolExecutor(
     }
 
     private fun summarize(spec: ToolSpec, args: ActionArgs, labels: List<String>): String {
+        if (spec.name == ToolRegistry.TOOL_CREATE_ACCOUNT) return summarizeCreateAccount(args)
         val count = args.mediaIds?.size ?: 0
         val target = when {
             labels.isEmpty() -> "$count 个对象"
@@ -161,6 +164,29 @@ class ToolExecutor(
             ToolRegistry.TOOL_TRASH_MEDIA -> "把 $count 个媒体移入回收站（可恢复）：$target"
             else -> "${spec.description}：$target"
         }
+    }
+
+    /** 确认卡文案：只展示类型、标题与「是否填写」，绝不显示密码/完整卡号/完整证件号 */
+    private fun summarizeCreateAccount(args: ActionArgs): String {
+        val typeLabel = when (args.itemType) {
+            "card" -> "银行卡"
+            "identity" -> "身份信息"
+            else -> "账号密码"
+        }
+        val title = args.title.orEmpty().ifBlank { "未命名条目" }
+        val details = buildList {
+            args.username?.takeIf { it.isNotBlank() }?.let { add("账号：$it") }
+            args.password?.takeIf { it.isNotBlank() }?.let { add("密码：已识别（确认后加密保存）") }
+            args.url?.takeIf { it.isNotBlank() }?.let { add("网址：$it") }
+            args.bankName?.takeIf { it.isNotBlank() }?.let { add("银行：$it") }
+            args.branchName?.takeIf { it.isNotBlank() }?.let { add("开户行：$it") }
+            args.cardNumber?.takeIf { it.isNotBlank() }?.let { add("卡号尾号：${it.takeLast(4)}") }
+            args.cardHolder?.takeIf { it.isNotBlank() }?.let { add("持卡人：$it") }
+            args.realName?.takeIf { it.isNotBlank() }?.let { add("姓名：$it") }
+            args.idNumber?.takeIf { it.isNotBlank() }?.let { add("证件号：已识别（确认后加密保存）") }
+            args.note?.takeIf { it.isNotBlank() }?.let { add("备注：已填写") }
+        }.joinToString("；")
+        return "在「个人信息」新增一条${typeLabel}「$title」" + if (details.isNotEmpty()) "（$details）" else ""
     }
 
     private suspend fun log(

@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.7.1（versionCode 13）
+> 版本基线：v1.8.0（versionCode 14）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-28。
 

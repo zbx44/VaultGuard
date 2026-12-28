@@ -27,7 +27,20 @@ data class ActionArgs(
     val mediaIds: List<String>? = null,
     val add: List<String>? = null,
     val remove: List<String>? = null,
-    val album: String? = null
+    val album: String? = null,
+    // create_account（仅由图片识别结果生成，不进入模型规划白名单；敏感值只存在内存，不写入审计摘要）
+    val itemType: String? = null,
+    val title: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+    val url: String? = null,
+    val bankName: String? = null,
+    val branchName: String? = null,
+    val cardNumber: String? = null,
+    val cardHolder: String? = null,
+    val realName: String? = null,
+    val idNumber: String? = null,
+    val note: String? = null
 ) {
     /** 审计用参数摘要：只包含白名单字段，绝不包含密码等敏感值 */
     fun summary(): String {
@@ -43,6 +56,9 @@ data class ActionArgs(
             add?.takeIf { it.isNotEmpty() }?.let { add("add=${clipList(it)}") }
             remove?.takeIf { it.isNotEmpty() }?.let { add("remove=${clipList(it)}") }
             limit?.let { add("limit=$it") }
+            itemType?.takeIf { it.isNotBlank() }?.let { add("itemType=${clip(it)}") }
+            // 账号新增只记录类型与标题；账号/密码/卡号/证件号/备注等值一律不进入摘要
+            title?.takeIf { it.isNotBlank() }?.let { add("title=${clip(it)}") }
         }
         return parts.joinToString(", ").ifBlank { "-" }
     }

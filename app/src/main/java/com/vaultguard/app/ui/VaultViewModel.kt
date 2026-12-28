@@ -21,8 +21,13 @@ import com.vaultguard.app.VaultApplication
 import com.vaultguard.app.core.ai.AiPromptTemplates
 import com.vaultguard.app.core.ai.AiResultParser
 import com.vaultguard.app.core.ai.AiRecognition
+import com.vaultguard.app.core.ai.ItemExtraction
+import com.vaultguard.app.core.ai.ItemExtractionParser
+import com.vaultguard.app.core.ai.ItemExtractionPrompts
 import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
+import com.vaultguard.app.core.ai.tools.AuditEntry
+import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.MediaEntry
@@ -70,7 +75,9 @@ data class VaultUiState(
     /** UC 视频导入进度文字；null 表示当前没有导入任务 */
     val ucProgress: String? = null,
     /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
-    val ucError: String? = null
+    val ucError: String? = null,
+    /** 设置 → 最近操作：内存中展示的审计记录（最新在前） */
+    val auditEntries: List<AuditEntry> = emptyList()
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -832,6 +839,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUcError() = _uiState.update { it.copy(ucError = null) }
 
+    /** 读取最近操作审计（设置 → 最近操作） */
+    fun loadAuditLog(limit: Int = 100) {
+        viewModelScope.launch {
+            val entries = runCatching { repository.readAudit(limit) }.getOrDefault(emptyList())
+            _uiState.update { it.copy(auditEntries = entries) }
+        }
+    }
+
+    fun clearAuditLog() {
+        viewModelScope.launch {
+            runCatching { repository.clearAudit() }
+                .onSuccess {
+                    _uiState.update { it.copy(auditEntries = emptyList()) }
+                    showToast("已清空操作记录")
+                }
+                .onFailure { showToast("清空失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    /** 给相册图片添加标签（加密相册 → 整理相册） */
+    fun addMediaTags(ids: List<String>, tags: List<String>) {
+        if (ids.isEmpty() || tags.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repository.updateMediaTags(ids, tags, emptyList()) }
+                .onSuccess {
+                    showToast("已添加标签：${tags.joinToString("、")}")
+                    refresh()
+                }
+                .onFailure { showToast("添加标签失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    /** 用本地 LLM 识别备注图片并提取条目字段（只返回结果，不直接写库；由编辑页核对后保存） */
+    suspend fun recognizeNoteForItem(
+        context: Context,
+        stagedUri: Uri?,
+        itemId: String?,
+        imageId: String?
+    ): ItemExtraction = withContext(Dispatchers.IO) {
+        val bytes = when {
+            stagedUri != null -> NoteImageProcessor.prepare(context, stagedUri)?.bytes ?: error("无法读取所选图片")
+            itemId != null && imageId != null -> repository.readNoteImageBytes(itemId, imageId) ?: error("找不到这张备注图片")
+            else -> error("请先选择或添加一张图片备注")
+        }
+        try {
+            val raw = localLlm.describeImage(bytes, ItemExtractionPrompts.INSTRUCTION, ItemExtractionPrompts.MAX_TOKENS)
+            val parsed = ItemExtractionParser.parse(raw)
+            if (!parsed.hasUsefulInfo && parsed.note.isBlank()) {
+                error("没能从图片中识别出可填写的信息，请换一张更清晰的图片")
+            }
+            parsed
+        } finally {
+            bytes.wipe()
+        }
+    }
+
     /** 播放器用的解密数据源工厂：按需分块解密，不落明文文件 */
     fun videoDataSourceFactory(id: String): DataSource.Factory =
         DataSource.Factory { repository.newVideoDataSource(id) }
@@ -857,7 +920,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         repository.lock()
         clearImageCache()
         ucJob?.cancel()
-        _uiState.update { it.copy(aiResult = null, duplicateGroups = null, ucProgress = null, ucError = null) }
+        _uiState.update { it.copy(aiResult = null, duplicateGroups = null, ucProgress = null, ucError = null, auditEntries = emptyList()) }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载
         viewModelScope.launch { runCatching { localLlm.releaseMemory() } }
         clipboardJob?.cancel()

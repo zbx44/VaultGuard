@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import com.vaultguard.app.core.ai.ItemExtraction
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.model.CustomField
 import com.vaultguard.app.core.model.FieldKind
@@ -97,6 +100,7 @@ import com.vaultguard.app.ui.common.SectionCard
 import com.vaultguard.app.ui.common.VaultTextField
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -413,12 +417,15 @@ fun ItemEditorScreen(
     initial: VaultItem?,
     loadNoteImage: suspend (String, String, Boolean) -> ImageBitmap?,
     onMessage: (String) -> Unit,
+    onRecognizeImage: suspend (stagedUri: Uri?, itemId: String?, imageId: String?) -> ItemExtraction,
     onSave: (VaultItem, List<Uri>, List<String>, List<File>) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var item by remember(initial) { mutableStateOf(initial ?: VaultItem()) }
     var reveal by remember { mutableStateOf(false) }
+    var recognizing by remember { mutableStateOf(false) }
     var generatorKey by remember { mutableStateOf<String?>(null) }
     val initialNoteIds = remember(initial) { initial?.noteImageIds.orEmpty() }
     val stagedUris = remember { mutableStateListOf<Uri>() }
@@ -675,6 +682,43 @@ fun ItemEditorScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            AppButton(
+                text = if (recognizing) "正在识别图片（首次需加载模型）…" else "AI 识别图片并填写条目",
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = {
+                    if (recognizing) return@AppButton
+                    val staged = stagedUris.lastOrNull()
+                    val existing = visibleExisting.lastOrNull()
+                    if (staged == null && existing == null) {
+                        onMessage("请先添加一张图片备注")
+                        return@AppButton
+                    }
+                    scope.launch {
+                        recognizing = true
+                        val outcome = runCatching {
+                            onRecognizeImage(
+                                staged,
+                                if (staged == null) item.id else null,
+                                if (staged == null) existing else null
+                            )
+                        }
+                        recognizing = false
+                        outcome.onSuccess { extraction ->
+                            item = applyExtraction(item, extraction)
+                            onMessage("已根据图片自动填写，请核对后保存")
+                        }.onFailure { t ->
+                            onMessage("识别失败：${t.message ?: "未知错误"}")
+                        }
+                    }
+                },
+                enabled = !recognizing && (visibleExisting.isNotEmpty() || stagedUris.isNotEmpty()),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "会自动识别最新一张备注图片（银行卡卡面、证件或账号截图）并填写类型与字段；请核对后再保存，原始图片不会上传。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppOutlinedButton(
                     text = "从相册添加",
@@ -769,6 +813,33 @@ fun ItemEditorScreen(
             }
         }
     }
+}
+
+/** 把 AI 识别结果写回编辑中的条目：只覆盖识别到的非空字段，未识别到的保持原值 */
+private fun applyExtraction(item: VaultItem, ex: ItemExtraction): VaultItem {
+    var updated = item.copy(type = ex.type)
+    if (ex.title.isNotBlank()) updated = updated.copy(title = ex.title)
+    when (ex.type) {
+        ItemType.CARD -> {
+            if (ex.bankName.isNotBlank()) updated = updated.copy(bankName = ex.bankName)
+            if (ex.branchName.isNotBlank()) updated = updated.copy(branchName = ex.branchName)
+            if (ex.cardNumber.isNotBlank()) updated = updated.copy(cardNumber = ex.cardNumber)
+            if (ex.cardHolder.isNotBlank()) updated = updated.copy(cardHolder = ex.cardHolder)
+        }
+        ItemType.IDENTITY -> {
+            if (ex.realName.isNotBlank()) updated = updated.copy(realName = ex.realName)
+            if (ex.idNumber.isNotBlank()) updated = updated.copy(idNumber = ex.idNumber)
+        }
+        else -> {
+            if (ex.username.isNotBlank()) updated = updated.copy(username = ex.username)
+            if (ex.password.isNotBlank()) updated = updated.copy(password = ex.password)
+            if (ex.url.isNotBlank()) updated = updated.copy(url = ex.url)
+        }
+    }
+    if (ex.note.isNotBlank()) {
+        updated = updated.copy(note = if (item.note.isBlank()) ex.note else item.note.trimEnd() + "\n" + ex.note)
+    }
+    return updated
 }
 
 @Composable

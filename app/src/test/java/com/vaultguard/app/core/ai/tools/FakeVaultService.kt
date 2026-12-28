@@ -1,5 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
+import com.vaultguard.app.core.model.ItemType
+
 /** 测试用内存 VaultService：不依赖 Android / 真实存储，记录调用并支持基本筛选 */
 class FakeVaultService : VaultService {
     val accounts = mutableListOf<AccountCard>()
@@ -94,4 +96,44 @@ class FakeVaultService : VaultService {
 
     /** 已被移入回收站（用于断言写操作确实执行过） */
     val removedIds = mutableListOf<String>()
+
+    val createCalls = mutableListOf<NewAccountRequest>()
+
+    override suspend fun createAccount(request: NewAccountRequest): AccountCard {
+        createCalls.add(request)
+        val typeLabel = when (request.type) {
+            ItemType.CARD -> "银行卡"
+            ItemType.IDENTITY -> "身份信息"
+            else -> "账号密码"
+        }
+        val fields = when (request.type) {
+            ItemType.CARD -> listOf(
+                AccountField("开户行", request.bankName, false),
+                AccountField("支行", request.branchName, false),
+                AccountField("卡号", request.cardNumber, true),
+                AccountField("持卡人", request.cardHolder, false)
+            )
+            ItemType.IDENTITY -> listOf(
+                AccountField("归属", "本人", false),
+                AccountField("姓名", request.realName, false),
+                AccountField("证件号", request.idNumber, true)
+            )
+            else -> listOf(
+                AccountField("用户名", request.username, false),
+                AccountField("密码", request.password, true),
+                AccountField("网址", request.url, false)
+            )
+        }.filter { it.value.isNotBlank() }
+        val card = AccountCard(
+            id = "item-${accounts.size + 1}",
+            typeLabel = typeLabel,
+            title = request.title,
+            subtitle = request.username.ifBlank { request.bankName.ifBlank { request.realName } },
+            fields = fields,
+            note = request.note,
+            tags = listOf("图片识别")
+        )
+        accounts.add(card)
+        return card
+    }
 }

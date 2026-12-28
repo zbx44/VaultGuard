@@ -3,4 +3,6 @@
     <cache-path name="exports" path="exports/" />
     <!-- 条目图片备注「拍照」的临时输出目录，保存后立即删除明文临时文件 -->
     <cache-path name="note_camera" path="note-camera/" />
+    <!-- 聊天图片附件（剥离 EXIF 后的临时副本），保存为备注图或取消后立即删除 -->
+    <cache-path name="chat_attach" path="chat-attach/" />
 </paths>

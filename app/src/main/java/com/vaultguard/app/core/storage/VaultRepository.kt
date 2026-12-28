@@ -3,6 +3,8 @@ package com.vaultguard.app.core.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.vaultguard.app.core.ai.chat.ChatHistoryFile
+import com.vaultguard.app.core.ai.chat.StoredChatMessage
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.ai.tools.AuditFile
 import com.vaultguard.app.core.crypto.AesGcmCipher
@@ -776,6 +778,59 @@ class VaultRepository(
         writeAuditFile(requireSession().masterKey, AuditFile())
     }
 
+    // ---------------- 聊天记录（VMK 加密的独立文件 vault/chat.enc.json，只存对话文本） ----------------
+
+    private val chatFile: File get() = File(store.rootDir, "chat.enc.json")
+
+    private fun readChatFile(vmk: ByteArray): ChatHistoryFile {
+        val file = chatFile
+        if (!file.exists()) return ChatHistoryFile()
+        return runCatching {
+            val blob = VaultFile.JsonCodec.decodeFromString<SealedBlob>(file.readText(Charsets.UTF_8))
+            val plain = AesGcmCipher.decrypt(vmk, blob, CryptoConstants.AAD_CHAT.toByteArray(Charsets.UTF_8))
+            VaultFile.JsonCodec.decodeFromString<ChatHistoryFile>(plain.decodeToString())
+        }.getOrDefault(ChatHistoryFile())
+    }
+
+    private fun writeChatFile(vmk: ByteArray, data: ChatHistoryFile) {
+        val plain = VaultFile.JsonCodec.encodeToString(data).toByteArray(Charsets.UTF_8)
+        val blob = AesGcmCipher.encrypt(vmk, plain, CryptoConstants.AAD_CHAT.toByteArray(Charsets.UTF_8))
+        val text = VaultFile.JsonCodec.encodeToString(blob)
+        val target = chatFile
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(target.parentFile, "chat.enc.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    /** 读取聊天记录（按时间正序）；没有记录返回空 */
+    suspend fun readChatHistory(): List<StoredChatMessage> = withContext(Dispatchers.IO) {
+        readChatFile(requireSession().masterKey).messages
+    }
+
+    /** 追加一条聊天消息（只保留最近 MAX_CHAT_MESSAGES 条） */
+    suspend fun appendChatHistory(message: StoredChatMessage) = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val current = readChatFile(vmk).messages
+        writeChatFile(vmk, ChatHistoryFile((current + message).takeLast(MAX_CHAT_MESSAGES)))
+    }
+
+    suspend fun clearChatHistory() = withContext(Dispatchers.IO) {
+        writeChatFile(requireSession().masterKey, ChatHistoryFile())
+    }
+
     // ---------------- UC 视频导入 ----------------
 
     /**
@@ -1003,6 +1058,7 @@ class VaultRepository(
             store.write(clean)
             mediaStore.purgeAll()
             runCatching { auditFile.delete() }
+            runCatching { chatFile.delete() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {
@@ -1052,6 +1108,9 @@ class VaultRepository(
         /** 审计最多保留条数与文件大小上限（超出时裁剪一半） */
         const val MAX_AUDIT_ENTRIES = 300
         private const val MAX_AUDIT_BYTES = 4L * 1024 * 1024
+
+        /** 聊天记录最多保留的消息条数 */
+        const val MAX_CHAT_MESSAGES = 400
 
         /** m3u8 播放列表最大读取字节 */
         private const val MAX_M3U8_BYTES = 2 * 1024 * 1024

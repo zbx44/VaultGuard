@@ -86,7 +86,8 @@ fun MediaGalleryScreen(
     onOpen: (Int) -> Unit,
     onDelete: (MediaEntry) -> Unit,
     onScanDuplicates: () -> Unit,
-    onAnalyzeAll: () -> Unit
+    onAnalyzeAll: () -> Unit,
+    onOrganize: () -> Unit
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -147,6 +148,12 @@ fun MediaGalleryScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                AppOutlinedButton(
+                    text = "整理相册（相册 / 标签 / 删除）",
+                    onClick = onOrganize,
+                    enabled = !busy && entries.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 

@@ -1,5 +1,8 @@
 package com.vaultguard.app.ui.chat
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,15 +31,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -50,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,11 +68,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.UUID
 import com.vaultguard.app.core.ai.chat.ChatTurnKind
 import com.vaultguard.app.core.ai.tools.AccountCard
 import com.vaultguard.app.core.ai.tools.MediaSummary
@@ -89,7 +99,9 @@ fun ChatScreen(
     state: ChatUiState,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
-    onQuick: (String) -> Unit,
+    onAttachImage: (Uri, File?) -> Unit,
+    onClearAttachment: () -> Unit,
+    onOpenHistory: () -> Unit,
     onConfirm: (Long) -> Unit,
     onCancel: (Long) -> Unit,
     onMediaAction: (tool: String, ids: List<String>, album: String?, tags: List<String>?) -> Unit,
@@ -101,15 +113,32 @@ fun ChatScreen(
     onOpenItems: () -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
-    onOpenTrash: () -> Unit,
-    onOpenUcImport: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenTrash: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val context = LocalContext.current
     var albumTarget by remember { mutableStateOf<List<String>?>(null) }
     var tagTarget by remember { mutableStateOf<List<String>?>(null) }
     var albumInput by remember { mutableStateOf("") }
     var tagInput by remember { mutableStateOf("") }
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onAttachImage(uri, null)
+    }
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = cameraFile
+        cameraFile = null
+        if (ok && file != null && file.length() > 0L) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            onAttachImage(uri, file)
+        } else {
+            file?.let { runCatching { it.delete() } }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { cameraFile?.let { runCatching { it.delete() } } }
+    }
 
     LaunchedEffect(state.messages.size, state.thinking) {
         val count = listState.layoutInfo.totalItemsCount
@@ -144,6 +173,13 @@ fun ChatScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(onClick = onOpenHistory) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = "聊天记录",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             PillBadge(text = "离线运行")
         }
 
@@ -172,7 +208,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "我可以在不联网的前提下帮你找账号、找照片/视频、整理相册和打标签。" +
+                                text = "我可以在不联网的前提下帮你找账号、找照片/视频，也能识别照片并保存为个人信息条目。" +
                                     "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -188,7 +224,6 @@ fun ChatScreen(
                     loadVideoThumb = loadVideoThumb,
                     onConfirm = onConfirm,
                     onCancel = onCancel,
-                    onQuick = onQuick,
                     onCopy = onCopy,
                     onOpenItem = onOpenItem,
                     onOpenMedia = onOpenMedia,
@@ -196,8 +231,6 @@ fun ChatScreen(
                     onOpenVideos = onOpenVideos,
                     onOpenItems = onOpenItems,
                     onOpenTrash = onOpenTrash,
-                    onOpenUcImport = onOpenUcImport,
-                    onOpenSettings = onOpenSettings,
                     onPickAlbum = { ids -> albumInput = ""; albumTarget = ids },
                     onPickTag = { ids -> tagInput = ""; tagTarget = ids },
                     onTrash = { ids -> onMediaAction("trash_media", ids, null, null) }
@@ -210,61 +243,113 @@ fun ChatScreen(
             }
         }
 
-        // 快捷指令
+        // 人工兜底入口（保留现有条目/相册/视频/回收站页，与 AI 共用同一套存储）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ChatViewModel.QUICK_COMMANDS.forEach { cmd ->
-                CommandChip(text = cmd, onClick = { onQuick(cmd) })
-            }
-        }
-
-        // 人工兜底入口（保留现有条目/相册/视频/设置页，与 AI 共用同一套存储）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
-            EntryChip("导入 UC 视频", Icons.Rounded.Upload, onOpenUcImport)
             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
-            EntryChip("设置", Icons.Rounded.Settings, onOpenSettings)
         }
 
-        // 输入框
+        // 已选图片预览（发送前可移除）
+        state.attachment?.let { attachment ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    bitmap = attachment.preview,
+                    contentDescription = "待发送的图片",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "已选择图片，输入指令后发送（如：把这个加到个人信息）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClearAttachment) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "移除图片",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 输入框（左侧选择照片/拍照，右侧发送）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                .padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = { pickImageLauncher.launch(arrayOf("image/*")) },
+                enabled = !state.thinking
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoLibrary,
+                    contentDescription = "选择照片",
+                    tint = if (state.thinking) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+            IconButton(
+                onClick = {
+                    val dir = File(context.cacheDir, "note-camera").apply { mkdirs() }
+                    val file = File(dir, "chat-${UUID.randomUUID()}.jpg")
+                    cameraFile = file
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    takePictureLauncher.launch(uri)
+                },
+                enabled = !state.thinking
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddAPhoto,
+                    contentDescription = "拍照",
+                    tint = if (state.thinking) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
             OutlinedTextField(
                 value = state.input,
                 onValueChange = onInputChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("例如：找 GitHub 账号 / 找上周的照片 / 给图片加标签") },
+                placeholder = { Text("找 GitHub 账号，或选照片后说：把这个加到个人信息") },
                 maxLines = 3,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { onSend() })
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             IconButton(
                 onClick = onSend,
-                enabled = state.input.isNotBlank() && !state.thinking
+                enabled = (state.input.isNotBlank() || state.attachment != null) && !state.thinking
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "发送",
-                    tint = if (state.input.isNotBlank() && !state.thinking) {
+                    tint = if ((state.input.isNotBlank() || state.attachment != null) && !state.thinking) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
@@ -317,7 +402,6 @@ private fun MessageItem(
     loadVideoThumb: suspend (String) -> ImageBitmap?,
     onConfirm: (Long) -> Unit,
     onCancel: (Long) -> Unit,
-    onQuick: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onOpenItem: (String) -> Unit,
     onOpenMedia: (MediaSummary) -> Unit,
@@ -325,8 +409,6 @@ private fun MessageItem(
     onOpenVideos: () -> Unit,
     onOpenItems: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenUcImport: () -> Unit,
-    onOpenSettings: () -> Unit,
     onPickAlbum: (List<String>) -> Unit,
     onPickTag: (List<String>) -> Unit,
     onTrash: (List<String>) -> Unit
@@ -343,12 +425,32 @@ private fun MessageItem(
                     shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
                     modifier = Modifier.fillMaxWidth(0.82f)
                 ) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        val preview = message.imagePreview
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview,
+                                contentDescription = "已发送的图片",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(120.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        } else if (message.hasImage) {
+                            Text(
+                                text = "（图片）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        }
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
                 }
             }
             return@Column
@@ -379,17 +481,6 @@ private fun MessageItem(
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    if (message.kind == ChatTurnKind.CLARIFY) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf("找账号", "找照片", "找视频", "整理相册").forEach { cmd ->
-                                EntryChip(cmd, null) { onQuick(cmd) }
-                            }
-                        }
-                    }
                     if (message.kind == ChatTurnKind.FALLBACK) {
                         Spacer(Modifier.height(8.dp))
                         Row(
@@ -399,7 +490,7 @@ private fun MessageItem(
                             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
                             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
                             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
-                            EntryChip("设置", Icons.Rounded.Settings, onOpenSettings)
+                            EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
                         }
                     }
                 }
@@ -818,24 +909,6 @@ private fun ThinkingBubble(text: String) {
 }
 
 @Composable
-private fun CommandChip(text: String, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-        )
-    }
-}
-
-@Composable
 private fun EntryChip(text: String, icon: ImageVector?, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(50),
@@ -846,7 +919,7 @@ private fun EntryChip(text: String, icon: ImageVector?, onClick: () -> Unit) {
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (icon != null) {
@@ -854,13 +927,13 @@ private fun EntryChip(text: String, icon: ImageVector?, onClick: () -> Unit) {
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(7.dp))
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }

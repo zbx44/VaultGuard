@@ -60,6 +60,7 @@ import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
+import com.vaultguard.app.ui.chat.ChatHistoryScreen
 import com.vaultguard.app.ui.chat.ChatScreen
 import com.vaultguard.app.ui.chat.ChatViewModel
 import com.vaultguard.app.ui.common.AppButton
@@ -69,10 +70,12 @@ import com.vaultguard.app.ui.media.DuplicateScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
 import com.vaultguard.app.ui.media.MediaViewerScreen
 import com.vaultguard.app.ui.media.NoteViewerScreen
+import com.vaultguard.app.ui.media.OrganizeAlbumScreen
 import com.vaultguard.app.ui.media.TrashScreen
 import com.vaultguard.app.ui.media.VideoGalleryScreen
 import com.vaultguard.app.ui.media.VideoPickerScreen
 import com.vaultguard.app.ui.media.VideoPlayerScreen
+import com.vaultguard.app.ui.settings.AuditLogScreen
 import com.vaultguard.app.ui.settings.SettingsScreen
 import com.vaultguard.app.ui.theme.BrandColors
 import com.vaultguard.app.ui.uc.UcImportScreen
@@ -98,12 +101,16 @@ private sealed interface Route {
     data object Settings : Route
     data object Trash : Route
     data object UcImport : Route
+    data object ChatHistory : Route
+    data object AuditLog : Route
+    data object OrganizeAlbum : Route
 }
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport -> Route.Home
-    Route.PickAlbum -> Route.Media
+    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory -> Route.Home
+    Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
+    Route.AuditLog -> Route.Settings
     is Route.MediaViewer, Route.Duplicates -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
     is Route.NoteViewer -> Route.Detail(itemId)
@@ -118,6 +125,7 @@ private fun Route.title(): String = when (this) {
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
     Route.Duplicates -> "重复图片检查"
+    Route.OrganizeAlbum -> "整理相册"
     Route.Video -> "加密视频"
     Route.PickVideo -> "选择视频"
     is Route.VideoPlayer -> "播放视频"
@@ -127,6 +135,8 @@ private fun Route.title(): String = when (this) {
     Route.Settings -> "设置"
     Route.Trash -> "回收站"
     Route.UcImport -> "导入 UC 视频"
+    Route.ChatHistory -> "聊天记录"
+    Route.AuditLog -> "最近操作"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -151,9 +161,17 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
             chatViewModel.onLocked()
             playerFullscreen = false
             route = Route.Unlock
-        } else if (route == Route.Unlock) {
-            route = Route.Home
+        } else {
+            chatViewModel.onUnlocked()
+            if (route == Route.Unlock) {
+                route = Route.Home
+            }
         }
+    }
+
+    // 聊天里的写操作（新增条目 / 回收媒体等）后，进入/切换页面时刷新兜底入口的数据
+    LaunchedEffect(route) {
+        if (state.unlocked && route != Route.Unlock) viewModel.refresh()
     }
 
     // 离开播放页时复位全屏状态
@@ -292,7 +310,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     state = chatState,
                     onInputChange = { chatViewModel.onInputChange(it) },
                     onSend = { chatViewModel.send() },
-                    onQuick = { chatViewModel.runQuickCommand(it) },
+                    onAttachImage = { uri, tempFile -> chatViewModel.attachImage(uri, tempFile) },
+                    onClearAttachment = { chatViewModel.clearAttachment() },
+                    onOpenHistory = { route = Route.ChatHistory },
                     onConfirm = { chatViewModel.confirm(it) },
                     onCancel = { chatViewModel.cancel(it) },
                     onMediaAction = { tool, ids, album, tags ->
@@ -317,9 +337,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onOpenItems = { route = Route.List },
                     onOpenMediaGallery = { route = Route.Media },
                     onOpenVideos = { route = Route.Video },
-                    onOpenTrash = { route = Route.Trash },
-                    onOpenUcImport = { route = Route.UcImport },
-                    onOpenSettings = { route = Route.Settings }
+                    onOpenTrash = { route = Route.Trash }
+                )
+
+                Route.ChatHistory -> ChatHistoryScreen(
+                    entries = chatState.history,
+                    busy = chatState.thinking,
+                    onClear = { chatViewModel.clearHistory() }
                 )
 
                 Route.List -> VaultListScreen(
@@ -339,7 +363,17 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         viewModel.scanDuplicates()
                         route = Route.Duplicates
                     },
-                    onAnalyzeAll = { viewModel.analyzeGalleryImages() }
+                    onAnalyzeAll = { viewModel.analyzeGalleryImages() },
+                    onOrganize = { route = Route.OrganizeAlbum }
+                )
+
+                Route.OrganizeAlbum -> OrganizeAlbumScreen(
+                    entries = state.mediaEntries,
+                    busy = state.busy,
+                    loadThumbnail = { id -> viewModel.loadImage(id, thumbnail = true) },
+                    onSetAlbum = { ids, album -> viewModel.setMediaAlbum(ids, album) },
+                    onAddTags = { ids, tags -> viewModel.addMediaTags(ids, tags) },
+                    onTrash = { ids -> viewModel.trashMediaEntries(ids) }
                 )
 
                 Route.Duplicates -> DuplicateScreen(
@@ -470,6 +504,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             viewModel.loadNoteImage(itemId, imageId, thumbnail)
                         },
                         onMessage = { viewModel.showToast(it) },
+                        onRecognizeImage = { stagedUri, itemId, imageId ->
+                            viewModel.recognizeNoteForItem(activity, stagedUri, itemId, imageId)
+                        },
                         onSave = { item, newUris, removedIds, tempFiles ->
                             viewModel.saveItem(activity, item, newUris, removedIds, tempFiles) {
                                 route = Route.List
@@ -525,8 +562,17 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onImport = { uri, pwd, done -> viewModel.importFromUri(activity, uri, pwd, done) },
                     onImportLlmModels = { uris -> viewModel.importLlmModels(uris) },
                     onReleaseLlmMemory = { viewModel.releaseLlmMemory() },
-                    onDeleteLlmModels = { viewModel.deleteLlmModels() }
+                    onDeleteLlmModels = { viewModel.deleteLlmModels() },
+                    onOpenAudit = { route = Route.AuditLog }
                 )
+
+                Route.AuditLog -> {
+                    LaunchedEffect(Unit) { viewModel.loadAuditLog(100) }
+                    AuditLogScreen(
+                        entries = state.auditEntries,
+                        onClear = { viewModel.clearAuditLog() }
+                    )
+                }
             }
 
             // 视频流式加密进度遮罩（防止加密过程中误触其他操作）

@@ -64,6 +64,22 @@ data class MediaUpdate(
     val missingIds: List<String> = emptyList()
 )
 
+/** 从图片识别结果新增条目的请求（只在内存中传递，敏感值由仓储加密落盘） */
+data class NewAccountRequest(
+    val type: com.vaultguard.app.core.model.ItemType,
+    val title: String,
+    val username: String = "",
+    val password: String = "",
+    val url: String = "",
+    val bankName: String = "",
+    val branchName: String = "",
+    val cardNumber: String = "",
+    val cardHolder: String = "",
+    val realName: String = "",
+    val idNumber: String = "",
+    val note: String = ""
+)
+
 /**
  * 领域门面：UI 与 AI 工具共用，AI 工具只能通过本接口读写保险箱，
  * 不接触文件路径、密钥、加密参数。
@@ -76,4 +92,6 @@ interface VaultService {
     suspend fun updateTags(ids: List<String>, add: List<String>, remove: List<String>): MediaUpdate
     suspend fun trashMedia(ids: List<String>): MediaUpdate
     suspend fun addToAlbum(ids: List<String>, album: String): MediaUpdate
+    /** 新增一条个人信息条目（写操作，必须先经确认卡确认），返回新建条目对应的 UI 账号卡 */
+    suspend fun createAccount(request: NewAccountRequest): AccountCard
 }

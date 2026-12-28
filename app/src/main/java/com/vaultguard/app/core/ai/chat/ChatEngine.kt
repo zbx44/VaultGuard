@@ -16,7 +16,9 @@ data class ChatTurn(
     val text: String,
     val cards: List<ResultCardData> = emptyList(),
     val pending: PendingAction? = null,
-    val kind: ChatTurnKind = ChatTurnKind.REPLY
+    val kind: ChatTurnKind = ChatTurnKind.REPLY,
+    /** 新建对象（create_account）的 ID，供 UI 在确认后附加图片备注等 */
+    val createdId: String? = null
 )
 
 /**
@@ -74,7 +76,8 @@ class ChatEngine(
         return ChatTurn(
             text = output.text,
             cards = listOfNotNull(card),
-            kind = kind
+            kind = kind,
+            createdId = output.createdId
         )
     }
 }

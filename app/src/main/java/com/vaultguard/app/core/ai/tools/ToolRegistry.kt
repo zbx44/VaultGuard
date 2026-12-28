@@ -1,6 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
+import com.vaultguard.app.core.model.ItemType
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -42,6 +43,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     TOOL_UPDATE_TAGS -> normalizeUpdateTagsArgs(args)
                     TOOL_ADD_TO_ALBUM -> normalizeAddToAlbumArgs(args)
                     TOOL_TRASH_MEDIA -> normalizeTrashArgs(args)
+                    TOOL_CREATE_ACCOUNT -> normalizeCreateAccountArgs(args)
                     else -> throw IllegalArgumentException("未知工具：$toolName")
                 }
             )
@@ -62,6 +64,18 @@ class ToolRegistry(specs: List<ToolSpec>) {
         if (args.add != null) add("add")
         if (args.remove != null) add("remove")
         if (args.album != null) add("album")
+        if (args.itemType != null) add("itemType")
+        if (args.title != null) add("title")
+        if (args.username != null) add("username")
+        if (args.password != null) add("password")
+        if (args.url != null) add("url")
+        if (args.bankName != null) add("bankName")
+        if (args.branchName != null) add("branchName")
+        if (args.cardNumber != null) add("cardNumber")
+        if (args.cardHolder != null) add("cardHolder")
+        if (args.realName != null) add("realName")
+        if (args.idNumber != null) add("idNumber")
+        if (args.note != null) add("note")
     }
 
     private fun normalizeAccountArgs(args: ActionArgs): ActionArgs {
@@ -117,6 +131,54 @@ class ToolRegistry(specs: List<ToolSpec>) {
         return ActionArgs(mediaIds = ids)
     }
 
+    /** 新增个人信息条目：只接受从图片识别得到的字段，校验范围并补全默认标题 */
+    private fun normalizeCreateAccountArgs(args: ActionArgs): ActionArgs {
+        val type = when (args.itemType?.trim()?.lowercase().orEmpty().ifEmpty { "password" }) {
+            "password", "account", "账号", "账号密码" -> "password"
+            "card", "bank", "银行卡" -> "card"
+            "identity", "id", "证件", "身份信息" -> "identity"
+            else -> throw IllegalArgumentException("itemType 只能是 password / card / identity")
+        }
+        fun field(name: String, value: String?, max: Int, trim: Boolean = true): String? {
+            val v = (if (trim) value?.trim() else value).orEmpty()
+            require(v.length <= max) { "$name 不能超过 $max 字" }
+            return v.takeIf { it.isNotEmpty() }
+        }
+        val title = field("title", args.title, 80)
+        val username = field("username", args.username, 120)
+        val password = field("password", args.password, 200, trim = false)
+        val url = field("url", args.url, 300)
+        val bankName = field("bankName", args.bankName, 60)
+        val branchName = field("branchName", args.branchName, 80)
+        val cardNumber = field("cardNumber", args.cardNumber, 64)
+        val cardHolder = field("cardHolder", args.cardHolder, 60)
+        val realName = field("realName", args.realName, 60)
+        val idNumber = field("idNumber", args.idNumber, 40)
+        val note = field("note", args.note, 500)
+        val hasContent = listOf(username, password, url, bankName, branchName, cardNumber, cardHolder, realName, idNumber, note)
+            .any { !it.isNullOrBlank() }
+        require(title != null || hasContent) { "缺少可保存的条目内容" }
+        val finalTitle = title ?: when (type) {
+            "card" -> bankName?.let { "${it}银行卡" } ?: "银行卡"
+            "identity" -> realName?.let { "$it 证件" } ?: "身份信息"
+            else -> username ?: "账号信息"
+        }
+        return ActionArgs(
+            itemType = type,
+            title = finalTitle.take(80),
+            username = username,
+            password = password,
+            url = url,
+            bankName = bankName,
+            branchName = branchName,
+            cardNumber = cardNumber,
+            cardHolder = cardHolder,
+            realName = realName,
+            idNumber = idNumber,
+            note = note
+        )
+    }
+
     private fun normalizeIds(raw: List<String>?, field: String): List<String> {
         require(!raw.isNullOrEmpty()) { "$field 不能为空" }
         val ids = raw.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -140,6 +202,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         const val TOOL_UPDATE_TAGS = "update_tags"
         const val TOOL_ADD_TO_ALBUM = "add_to_album"
         const val TOOL_TRASH_MEDIA = "trash_media"
+        const val TOOL_CREATE_ACCOUNT = "create_account"
 
         private val MEDIA_TYPES = setOf("photo", "video", "any")
         private val TIME_RANGES = setOf("today", "last_week", "last_month", "last_year", "all")
@@ -222,6 +285,33 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     plannerVisible = false,
                     stage = ToolStage.EXECUTE,
                     execute = { args, service -> executeTrash(args, service) }
+                ),
+                // 由聊天里的图片识别结果触发（ActionPlanParser 规划白名单不含此工具）
+                ToolSpec(
+                    name = TOOL_CREATE_ACCOUNT,
+                    description = "把图片识别出的信息新增为个人信息条目（写操作，必须用户确认后执行）",
+                    domain = ToolDomain.ACCOUNT,
+                    keywords = listOf("新增", "个人信息", "识别", "create", "account"),
+                    argSchema = mapOf(
+                        "itemType" to ArgType.STRING,
+                        "title" to ArgType.STRING,
+                        "username" to ArgType.STRING,
+                        "password" to ArgType.STRING,
+                        "url" to ArgType.STRING,
+                        "bankName" to ArgType.STRING,
+                        "branchName" to ArgType.STRING,
+                        "cardNumber" to ArgType.STRING,
+                        "cardHolder" to ArgType.STRING,
+                        "realName" to ArgType.STRING,
+                        "idNumber" to ArgType.STRING,
+                        "note" to ArgType.STRING
+                    ),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = false,
+                    plannerVisible = false,
+                    stage = ToolStage.EXECUTE,
+                    execute = { args, service -> executeCreateAccount(args, service) }
                 )
             )
         )
@@ -355,6 +445,45 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 }.toString(),
                 card = ResultCardData.WriteDone(summary, ids, result.changed),
                 text = summary
+            )
+        }
+
+        private suspend fun executeCreateAccount(args: ActionArgs, service: VaultService): ToolExecution {
+            val type = when (args.itemType) {
+                "card" -> ItemType.CARD
+                "identity" -> ItemType.IDENTITY
+                else -> ItemType.PASSWORD
+            }
+            val card = service.createAccount(
+                NewAccountRequest(
+                    type = type,
+                    title = args.title.orEmpty(),
+                    username = args.username.orEmpty(),
+                    password = args.password.orEmpty(),
+                    url = args.url.orEmpty(),
+                    bankName = args.bankName.orEmpty(),
+                    branchName = args.branchName.orEmpty(),
+                    cardNumber = args.cardNumber.orEmpty(),
+                    cardHolder = args.cardHolder.orEmpty(),
+                    realName = args.realName.orEmpty(),
+                    idNumber = args.idNumber.orEmpty(),
+                    note = args.note.orEmpty()
+                )
+            )
+            val summary = "已保存到「个人信息」：${card.title}（${card.typeLabel}，已加密）"
+            // 模型视图不含任何密码/卡号/证件号原文
+            val modelView = buildJsonObject {
+                put("tool", TOOL_CREATE_ACCOUNT)
+                put("createdId", card.id)
+                put("type", card.typeLabel)
+                put("title", card.title)
+                put("note", "敏感字段已加密保存，不在模型视图中出现")
+            }.toString()
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.Accounts(listOf(card)),
+                text = summary,
+                createdId = card.id
             )
         }
     }

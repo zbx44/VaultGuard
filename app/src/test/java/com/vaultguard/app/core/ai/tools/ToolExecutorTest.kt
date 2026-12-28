@@ -236,4 +236,40 @@ class ToolExecutorTest {
         val allAudit = audit.recent(50).joinToString("\n") { "${it.argsSummary}|${it.result}" }
         assertFalse(allAudit.contains(password))
     }
+
+    @Test
+    fun createAccountNeedsConfirmationAndNeverLeaksSecrets() = runTest {
+        val (executor, service, audit) = setup()
+        val args = ActionArgs(
+            itemType = "password",
+            title = "微信",
+            username = "wx_user",
+            password = password,
+            url = "https://weixin.qq.com"
+        )
+        val prepared = executor.invoke("create_account", args, AuditActor.AI)
+        assertTrue(prepared.ok)
+        val pending = prepared.pending!!
+        assertTrue(service.createCalls.isEmpty())
+        // 确认卡摘要也不显示密码
+        assertFalse(pending.summary.contains(password))
+        assertTrue(pending.summary.contains("微信"))
+        assertTrue(pending.summary.contains("已识别"))
+
+        val done = executor.confirm(pending.confirmationId, AuditActor.MANUAL)
+        assertTrue(done.ok)
+        assertEquals(1, service.createCalls.size)
+        assertEquals(password, service.createCalls.first().password)
+        assertNotNull(done.createdId)
+        val card = done.uiView as ResultCardData.Accounts
+        assertEquals("微信", card.accounts.first().title)
+        assertTrue(card.accounts.first().fields.any { it.label == "密码" && it.value == password && it.secret })
+        assertFalse(done.modelView.contains(password))
+        assertFalse(done.text.contains(password))
+        assertFalse(done.text.contains("wx_user"))
+        val allAudit = audit.recent(50).joinToString("\n") { "${it.argsSummary}|${it.result}|${it.objectIds}" }
+        assertFalse(allAudit.contains(password))
+        assertFalse(allAudit.contains("wx_user"))
+        assertTrue(audit.recent(1).first().objectIds.contains(done.createdId!!))
+    }
 }

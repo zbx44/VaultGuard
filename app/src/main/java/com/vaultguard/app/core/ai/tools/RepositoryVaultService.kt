@@ -104,6 +104,26 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         return MediaUpdate(changed, missing)
     }
 
+    override suspend fun createAccount(request: NewAccountRequest): AccountCard {
+        val item = VaultItem(
+            type = request.type,
+            title = request.title.trim(),
+            username = request.username.trim(),
+            password = request.password,
+            url = request.url.trim(),
+            bankName = request.bankName.trim(),
+            branchName = request.branchName.trim(),
+            cardNumber = request.cardNumber.trim(),
+            cardHolder = request.cardHolder.trim(),
+            realName = request.realName.trim(),
+            idNumber = request.idNumber.trim(),
+            note = request.note.trim(),
+            tags = listOf("图片识别")
+        )
+        val saved = repository.addItem(item)
+        return saved.toCard()
+    }
+
     private suspend fun allowedIds(): Set<String> = repository.searchableMedia().map { it.id }.toSet()
 
     /** 可检索的非敏感字段；完整卡号只取后四位，密码/证件号/OTP 密钥一律不参与匹配 */
