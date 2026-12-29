@@ -78,7 +78,106 @@ class ItemExtractionParserTest {
         assertEquals("wx_abc", result.username)
         assertEquals("p@ssw0rd", result.password)
         assertEquals("weixin.qq.com", result.url)
-        assertEquals("wx_abc", result.title)
+        // 标题缺失时按网址域名补出网站名，不再用账号兜底
+        assertEquals("微信", result.title)
+    }
+
+    @Test
+    fun accountCardWithPasswordLabelAsTitleGetsSiteName() {
+        // 复现：模型把“密码”当标题、把密码抄成账号
+        val raw = """
+            类型：账号
+            标题：密码
+            账号：zhouboxin44
+            密码：zhouboxin44
+            网址：https://github.com/login
+            备注：未添加任何备注
+        """.trimIndent()
+        val result = ItemExtractionParser.parse(raw)
+        assertEquals(ItemType.PASSWORD, result.type)
+        assertEquals("GitHub", result.title)
+        assertEquals("zhouboxin44", result.username)
+        assertEquals("zhouboxin44", result.password)
+        assertEquals("https://github.com/login", result.url)
+        assertEquals("", result.note)
+        assertTrue(result.accountLooksUncertain)
+    }
+
+    @Test
+    fun acceptsLocalizedFieldAliases() {
+        val raw = """
+            类型：账号
+            标题：密码
+            帐户名称：864533127@qq.com
+            站点：https://github.com/login
+            密码：zhouboxin44
+            备注：未添加任何备注
+        """.trimIndent()
+        val result = ItemExtractionParser.parse(raw)
+        assertEquals("GitHub", result.title)
+        assertEquals("864533127@qq.com", result.username)
+        assertEquals("zhouboxin44", result.password)
+        assertEquals("https://github.com/login", result.url)
+        assertEquals("", result.note)
+        assertFalse(result.accountLooksUncertain)
+    }
+
+    @Test
+    fun genericTitleNeverFallsBackToPassword() {
+        // 没有网址且账号等于密码时，标题不能取密码当兜底
+        val raw = """
+            类型：账号
+            标题：密码
+            账号：zhouboxin44
+            密码：zhouboxin44
+        """.trimIndent()
+        val result = ItemExtractionParser.parse(raw)
+        assertEquals("账号信息", result.title)
+        assertTrue(result.accountLooksUncertain)
+    }
+
+    @Test
+    fun repairFillsAccountAndRejectsPasswordDuplicate() {
+        val base = ItemExtractionParser.parse(
+            "类型：账号\n标题：密码\n账号：zhouboxin44\n密码：zhouboxin44\n网址：https://github.com/login"
+        )
+        val repaired = ItemExtractionParser.applyRepair(
+            base,
+            "标题：GitHub\n账号：864533127@qq.com"
+        )
+        assertEquals("GitHub", repaired.title)
+        assertEquals("864533127@qq.com", repaired.username)
+        assertEquals("zhouboxin44", repaired.password)
+        assertEquals("https://github.com/login", repaired.url)
+
+        // 补读仍返回密码本身：不接受，清空账号，避免把密码保存成账号
+        val bad = ItemExtractionParser.applyRepair(base, "标题：GitHub\n账号：zhouboxin44")
+        assertEquals("", bad.username)
+        assertEquals("GitHub", bad.title)
+    }
+
+    @Test
+    fun parsesOtherNoteImage() {
+        val raw = """
+            类型：其他
+            标题：WiFi 密码
+            备注：家里 WiFi：Home-5G；密码：abc12345；管理地址：192.168.1.1
+        """.trimIndent()
+        val result = ItemExtractionParser.parse(raw, forcedType = ItemType.CUSTOM)
+        assertEquals(ItemType.CUSTOM, result.type)
+        assertEquals("WiFi 密码", result.title)
+        assertEquals("家里 WiFi：Home-5G；密码：abc12345；管理地址：192.168.1.1", result.note)
+        assertEquals("", result.username)
+        assertTrue(result.hasUsefulInfo)
+    }
+
+    @Test
+    fun parseTypeReadsClassificationOutput() {
+        assertEquals(ItemType.PASSWORD, ItemExtractionParser.parseType("账号密码"))
+        assertEquals(ItemType.CARD, ItemExtractionParser.parseType("银行卡"))
+        assertEquals(ItemType.IDENTITY, ItemExtractionParser.parseType("证件"))
+        assertEquals(ItemType.CUSTOM, ItemExtractionParser.parseType("其他备注"))
+        assertEquals(null, ItemExtractionParser.parseType("看不出来"))
     }
 
     @Test

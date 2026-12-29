@@ -9,9 +9,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vaultguard.app.VaultApplication
+import com.vaultguard.app.core.ai.ItemChatIntent
 import com.vaultguard.app.core.ai.ItemExtraction
-import com.vaultguard.app.core.ai.ItemExtractionParser
-import com.vaultguard.app.core.ai.ItemExtractionPrompts
 import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.action.ActionArgs
 import com.vaultguard.app.core.ai.chat.ChatEngine
@@ -88,6 +87,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val engine: ChatEngine = container.chatEngine
     private val repository: VaultRepository = container.repository
     private val localLlm = container.localLlm
+    private val itemExtractor = container.itemExtractor
     private val aiRuntime get() = container.aiRuntime
 
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -253,9 +253,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 图片消息：本地 LLM 提取条目字段 → 生成「新增个人信息」确认卡（确认后才写库） */
+    /**
+     * 图片消息：先判定是否为“加到个人信息”意图，再由 [ItemExtractor] 分步识别
+     * （判断类型 → 按类型提取 → 账号可疑时补读标题与账号）→ 生成确认卡（确认后才写库）
+     */
     private suspend fun handleImageMessage(text: String, file: File) {
-        if (!looksLikeAddRequest(text)) {
+        if (!ItemChatIntent.isAddToPersonalInfo(text)) {
             runCatching { file.delete() }
             append(
                 ChatMessage(
@@ -270,12 +273,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val extraction = try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             try {
-                val raw = localLlm.describeImage(bytes, ItemExtractionPrompts.INSTRUCTION, ItemExtractionPrompts.MAX_TOKENS)
-                ItemExtractionParser.parse(raw)
+                itemExtractor.extract(bytes)
             } finally {
                 bytes.wipe()
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
             runCatching { file.delete() }
             append(
                 ChatMessage(
@@ -309,16 +312,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         appendTurn(turn)
     }
 
-    private fun looksLikeAddRequest(text: String): Boolean {
-        if (text.isBlank()) return true
-        val keywords = listOf("加", "保存", "录入", "新增", "存", "记", "个人信息", "添加", "收")
-        return keywords.any { text.contains(it) }
-    }
-
     private fun ItemExtraction.toActionArgs(): ActionArgs = ActionArgs(
         itemType = when (type) {
             com.vaultguard.app.core.model.ItemType.CARD -> "card"
             com.vaultguard.app.core.model.ItemType.IDENTITY -> "identity"
+            com.vaultguard.app.core.model.ItemType.CUSTOM -> "note"
             else -> "password"
         },
         title = suggestedTitle(),

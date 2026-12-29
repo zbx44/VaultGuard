@@ -171,6 +171,7 @@ class ToolExecutor(
         val typeLabel = when (args.itemType) {
             "card" -> "银行卡"
             "identity" -> "身份信息"
+            "note" -> "其他备注"
             else -> "账号密码"
         }
         val title = args.title.orEmpty().ifBlank { "未命名条目" }
@@ -186,7 +187,9 @@ class ToolExecutor(
             args.idNumber?.takeIf { it.isNotBlank() }?.let { add("证件号：已识别（确认后加密保存）") }
             args.note?.takeIf { it.isNotBlank() }?.let { add("备注：已填写") }
         }.joinToString("；")
-        return "在「个人信息」新增一条${typeLabel}「$title」" + if (details.isNotEmpty()) "（$details）" else ""
+        val missingAccount = args.itemType == "password" && args.username.isNullOrBlank()
+        val hint = if (missingAccount) "（未确认登录账号，可保存后在条目里补充）" else ""
+        return "在「个人信息」新增一条${typeLabel}「$title」" + if (details.isNotEmpty()) "（$details）" else "" + hint
     }
 
     private suspend fun log(

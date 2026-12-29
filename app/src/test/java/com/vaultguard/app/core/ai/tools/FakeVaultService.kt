@@ -104,6 +104,7 @@ class FakeVaultService : VaultService {
         val typeLabel = when (request.type) {
             ItemType.CARD -> "银行卡"
             ItemType.IDENTITY -> "身份信息"
+            ItemType.CUSTOM -> "自定义"
             else -> "账号密码"
         }
         val fields = when (request.type) {
@@ -118,6 +119,7 @@ class FakeVaultService : VaultService {
                 AccountField("姓名", request.realName, false),
                 AccountField("证件号", request.idNumber, true)
             )
+            ItemType.CUSTOM -> emptyList()
             else -> listOf(
                 AccountField("用户名", request.username, false),
                 AccountField("密码", request.password, true),

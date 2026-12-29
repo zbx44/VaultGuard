@@ -2,6 +2,7 @@ package com.vaultguard.app
 
 import android.content.Context
 import com.vaultguard.app.core.ai.AiBudgetState
+import com.vaultguard.app.core.ai.ItemExtractor
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.ai.action.ActionLlm
 import com.vaultguard.app.core.ai.action.ActionPlanner
@@ -47,6 +48,11 @@ class AppContainer(context: Context) {
     val toolExecutor: ToolExecutor = ToolExecutor(toolRegistry, vaultService, auditLog)
     /** 本地 AI 运行时预算（来自加密保存的性能自检档案；不可用时 ActionPlanner 走规则兜底） */
     val aiRuntime = AiBudgetState()
+    /** 图片 → 条目草稿的分步识别（先判意图类型，再按类型提取，账号可疑时补读） */
+    val itemExtractor: ItemExtractor = ItemExtractor(
+        analyze = { bytes, instruction, maxTokens -> localLlm.describeImage(bytes, instruction, maxTokens) },
+        budget = { aiRuntime.budget }
+    )
     val actionPlanner: ActionPlanner = ActionPlanner(
         llm = ActionLlm { prompt, maxTokens -> localLlm.generateText(prompt, maxTokens) },
         budgetProvider = { aiRuntime.budget }

@@ -24,8 +24,6 @@ import com.vaultguard.app.core.ai.AiResultParser
 import com.vaultguard.app.core.ai.AiRecognition
 import com.vaultguard.app.core.ai.AiSelfCheckProfile
 import com.vaultguard.app.core.ai.ItemExtraction
-import com.vaultguard.app.core.ai.ItemExtractionParser
-import com.vaultguard.app.core.ai.ItemExtractionPrompts
 import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.ai.aiUnavailableReason
@@ -1008,8 +1006,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 else -> error("请先选择或添加一张图片备注")
             }
             try {
-                val raw = localLlm.describeImage(bytes, ItemExtractionPrompts.INSTRUCTION, ItemExtractionPrompts.MAX_TOKENS)
-                val parsed = ItemExtractionParser.parse(raw)
+                // 与聊天图片新增共用分步识别：先判类型 → 按类型提取 → 账号可疑时补读标题与账号
+                val parsed = container.itemExtractor.extract(bytes)
                 if (!parsed.hasUsefulInfo && parsed.note.isBlank()) {
                     error("没能从图片中识别出可填写的信息，请换一张更清晰的图片")
                 }

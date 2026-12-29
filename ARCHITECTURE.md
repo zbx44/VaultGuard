@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.1（versionCode 17）
+> 版本基线：v1.9.2（versionCode 18）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-28。
 
@@ -705,9 +705,12 @@ core/ai/action/ActionPrompts.kt     few-shot 提示词（6 例，含「文档中
 core/ai/action/RulePlanner.kt       规则兜底规划器：模型误判 unknown/低置信度时把明显的账号查询还原为 search_accounts（剥离前后缀与停用词；写操作/媒体词不接管）
 core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（读取预算：maxTokens/超时/重试/few-shot；执行/追问/兜底）
 core/ai/AiSelfCheck.kt              本地 AI 性能自检档案、4 档预算映射（AiTier/AiBudget/AiDegradation）与运行时预算状态
+core/ai/ItemExtraction.kt          ItemExtraction + 分类型提示词（账号/银行卡/证件/其他）+ 宽松解析（别名、占位值、标题去标签、域名补网站名、补读合并）
+core/ai/ItemExtractor.kt           图片分步识别：判类型 → 按类型提取 → 账号可疑时补读标题+账号（读取预算超时）
+core/ai/ItemIntent.kt              聊天带图消息的新增意图规则（排除加标签/相册/删除等媒体操作）
 core/ai/tools/VaultService.kt       领域门面接口（UI 与 AI 共用；AI 只能通过它访问存储）
 core/ai/tools/ToolModels.kt         ToolSpec/ToolDomain/ToolStage/PendingAction/ResultCardData/ToolOutput
-core/ai/tools/ToolRegistry.kt       5 个工具（search_accounts/search_media/update_tags + 仅结果卡触发的 add_to_album/trash_media）
+core/ai/tools/ToolRegistry.kt       6 个工具（3 个可规划：search_accounts/search_media/update_tags；仅结果卡触发的 add_to_album/trash_media；仅聊天图片触发的 create_account）
 core/ai/tools/ToolExecutor.kt       只读直接执行；写操作先待确认，confirm 后二次校验再执行
 core/ai/tools/Audit.kt              AuditEntry/AuditFile/AuditLog/InMemoryAuditLog
 core/ai/tools/RepositoryVaultService.kt  用 VaultRepository 实现 VaultService
@@ -778,6 +781,13 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - 分档门槛：高 = ≥6.0 token/s 且首 token ≤1000 ms 且内存余量 ≥700 MB；中 = ≥3.0 token/s 且 ≤2500 ms 且 ≥350 MB；低 = ≥1.0 token/s 且 ≤6000 ms 且 ≥150 MB；其余或加载/推理失败/超时为不可用。每档预算：高（maxTokens 220 / 超时 25s / 重试 1 / few-shot 5 / NONE）、中（192 / 35s / 1 / 3 / TRIM_PROMPT）、低（128 / 50s / 0 / 1 / SINGLE_ATTEMPT）、不可用（0 / 0 / 0 / 0 / RULE_FALLBACK）。
 - 失效与预算：档案记录 `deviceKey`（厂商/型号/设备/硬件/API/内存总量）与 `modelKey`（模型文件名 + 主模型/mmproj 体积 + 头部 256 KiB/64 KiB 的 SHA-256 短哈希）；任一不匹配即视为失效，自动重新检测。解锁时读取有效档案写入 `aiRuntime`；自检完成写入并加密持久化；更换/删除模型与导入备份时清除；锁定时重置为不可用。`ActionPlanner` 每次规划读取 `aiRuntime.budget`。
 - 不可用降级：`ChatScreen` 关闭输入框与「+」选图/拍照入口并显示原因横幅，`ChatViewModel` 拦截文本与图片消息返回规则兜底提示；`describeNoteImage` / `analyzeGalleryImages` / `recognizeNoteForItem` 同样拒绝执行；下方「个人信息 / 加密相册 / 加密视频 / 回收站」手动入口保留。设置页「本地 AI 性能自检」展示状态、模型版本、生成速度、首 token 延迟、内存余量、上次检测时间、当前预算与降级策略及「重新检测」按钮。
+
+### 13.8 图片新增条目的分步识别（v1.9.2）
+
+- 文件：`core/ai/ItemExtraction.kt`（`ItemExtraction`、`ItemExtractionPrompts`、`ItemExtractionParser`）、`core/ai/ItemExtractor.kt`、`core/ai/ItemIntent.kt`；`AppContainer.itemExtractor` 注入 `LocalLlm.describeImage` 与 `aiRuntime.budget`；`ChatViewModel.handleImageMessage`、`VaultViewModel.recognizeNoteForItem` 共用。
+- 流程：① 规则意图 `ItemChatIntent.isAddToPersonalInfo`（空白默认加，含标签/相册/回收站/删除/移到等媒体操作词时返回 false，只做澄清）；② `ItemExtractor.classify` 用极短提示词只判类型（账号密码 / 银行卡 / 证件 / 其他备注；失败或超时降级为通用提示词）；③ 按类型选专用提示词（`ItemExtractionPrompts.instructionFor`）：账号密码含「帐户名称/站点/登录密码」别名规则与 GitHub 凭证卡片示例，银行卡/证件各有字段清单，其他备注只输出标题+备注；`parse` 以第一阶段类型为 `forcedType`，防止第二阶段类型漂移；④ 类型为账号密码且 `accountLooksUncertain`（账号为空或等于密码）时，用 `REPAIR_INSTRUCTION` 只补读「标题+账号」一次，补读失败/仍为密码则 `clearUncertainAccount` 清空账号，宁缺毋错；⑤ `ItemExtractionParser` 规范化：放宽字段别名（帐户名称/账号名称/站点/邮箱等）、过滤「无/未添加任何备注」等占位值、标题若为「密码/账号/用户名」等字段标签则丢弃、按 `titleFromUrl`（内置常见站名映射 + 主域名标签）补出网站名（github.com → GitHub）、标题缺失时优先按域名补而非用户名，用户名等于密码时标题不取用户名。
+- 隐私与保存：识别结果仍只经 `create_account` 工具（需确认、不进规划白名单）保存，确认卡摘要、模型视图与审计不含密码/完整卡号/证件号；`create_account` 新增 `itemType=note` 映射 `ItemType.CUSTOM`（其他备注），`summarizeCreateAccount` 在未确认到账号时提示可保存后补充。补读/分类/提取各步沿用 `AiBudget.timeoutMs` 作为单次超时；图片识别流程在 `ChatViewModel.handleImageMessage` 与 `VaultViewModel.recognizeNoteForItem` 中执行，锁定时仍清空临时文件。编辑页回填 `applyExtraction` 对「其他备注」只写备注、不改已有条目的类型，避免隐藏原字段。
+- 单测：`ItemExtractionParserTest`（含 GitHub 凭证卡片复现、字段别名、占位值、补读合并、其他备注、`parseType`）、`ItemExtractorTest`（分步调用、按类型提示词、补读失败清空账号、分类失败降级、超时可读错误）、`ItemChatIntentTest`。
 
 ---
 

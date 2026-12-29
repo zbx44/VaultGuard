@@ -715,7 +715,7 @@ fun ItemEditorScreen(
                         }
                         recognizing = false
                         outcome.onSuccess { extraction ->
-                            item = applyExtraction(item, extraction)
+                            item = applyExtraction(item, extraction, isNew = initial == null)
                             onMessage("已根据图片自动填写，请核对后保存")
                         }.onFailure { t ->
                             onMessage("识别失败：${t.message ?: "未知错误"}")
@@ -726,7 +726,7 @@ fun ItemEditorScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                text = "会自动识别最新一张备注图片（银行卡卡面、证件或账号截图）并填写类型与字段；请核对后再保存，原始图片不会上传。",
+                text = "会自动识别最新一张备注图片（账号截图、银行卡卡面、证件或其他备注）并填写类型与字段；请核对后再保存，原始图片不会上传。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -828,9 +828,11 @@ fun ItemEditorScreen(
 }
 
 /** 把 AI 识别结果写回编辑中的条目：只覆盖识别到的非空字段，未识别到的保持原值 */
-private fun applyExtraction(item: VaultItem, ex: ItemExtraction): VaultItem {
-    var updated = item.copy(type = ex.type)
-    if (ex.title.isNotBlank()) updated = updated.copy(title = ex.title)
+private fun applyExtraction(item: VaultItem, ex: ItemExtraction, isNew: Boolean = false): VaultItem {
+    // 「其他备注」识别结果只写备注：编辑已有账号/银行卡/证件时不要把类型改成其他而隐藏原字段
+    val applyType = ex.type != ItemType.CUSTOM || isNew
+    var updated = if (applyType) item.copy(type = ex.type) else item
+    if (ex.title.isNotBlank() && (applyType || item.title.isBlank())) updated = updated.copy(title = ex.title)
     when (ex.type) {
         ItemType.CARD -> {
             if (ex.bankName.isNotBlank()) updated = updated.copy(bankName = ex.bankName)
@@ -842,6 +844,7 @@ private fun applyExtraction(item: VaultItem, ex: ItemExtraction): VaultItem {
             if (ex.realName.isNotBlank()) updated = updated.copy(realName = ex.realName)
             if (ex.idNumber.isNotBlank()) updated = updated.copy(idNumber = ex.idNumber)
         }
+        ItemType.CUSTOM, ItemType.SECURE_NOTE -> Unit
         else -> {
             if (ex.username.isNotBlank()) updated = updated.copy(username = ex.username)
             if (ex.password.isNotBlank()) updated = updated.copy(password = ex.password)

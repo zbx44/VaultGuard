@@ -140,7 +140,8 @@ class ToolRegistry(specs: List<ToolSpec>) {
             "password", "account", "账号", "账号密码" -> "password"
             "card", "bank", "银行卡" -> "card"
             "identity", "id", "证件", "身份信息" -> "identity"
-            else -> throw IllegalArgumentException("itemType 只能是 password / card / identity")
+            "note", "custom", "其他", "其它", "备注", "其他备注" -> "note"
+            else -> throw IllegalArgumentException("itemType 只能是 password / card / identity / note")
         }
         fun field(name: String, value: String?, max: Int, trim: Boolean = true): String? {
             val v = (if (trim) value?.trim() else value).orEmpty()
@@ -164,6 +165,8 @@ class ToolRegistry(specs: List<ToolSpec>) {
         val finalTitle = title ?: when (type) {
             "card" -> bankName?.let { "${it}银行卡" } ?: "银行卡"
             "identity" -> realName?.let { "$it 证件" } ?: "身份信息"
+            "note" -> note?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(20)
+                ?.takeIf { it.isNotEmpty() } ?: "其他备注"
             else -> username ?: "账号信息"
         }
         return ActionArgs(
@@ -455,6 +458,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
             val type = when (args.itemType) {
                 "card" -> ItemType.CARD
                 "identity" -> ItemType.IDENTITY
+                "note" -> ItemType.CUSTOM
                 else -> ItemType.PASSWORD
             }
             val card = service.createAccount(
