@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.3（versionCode 19）
+> 版本基线：v1.9.4（versionCode 20）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-29。
 
@@ -843,3 +843,12 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
   - 进度卡 `ImportProgressPanel` 位于页面最外层 Column 顶部（固定不滚动）；当 `progress != null`（即 `state.ucProgress != null`）时，下方滚动区域被 `matchParentSize` 的半透明 `Box` + `pointerInput` 消费全部指针事件覆盖，所有按钮/复选框/清单操作也额外设 `enabled = !importing`；`BackHandler(enabled = importing) {}` 拦截系统返回，`VaultApp` 在 `ucImporting` 时禁用顶栏返回按钮，确保除「取消导入」外不能执行其他操作。
   - 结果处理：`onFinished` 用 `succeededIndexes` 从 `queue` 中移除已成功项（失败/取消未完成项保留供重试）；`!cancelled && failures.isEmpty() && successIds.isNotEmpty()` 时由 `VaultApp.onOpenAfterImport` 决定跳转——单条进入播放页、多条返回视频列表；有失败时留在导入页并弹窗展示 `UcBatchText.errorSummary`（成功项已入库、失败项保留在清单）；全部失败同样弹窗并可调整后重试。
 - **测试**：新增 `app/src/test/java/com/vaultguard/app/core/uc/UcBatchTest.kt`（进度文案、全部失败/部分失败汇总、取消/完成提示与 `allSucceeded` 语义）；既有 `UcImportTest` 覆盖单文件/m3u8/AES-128/取消回滚；全部 139 项 JVM 单测通过。
+
+### 14.5 图片新增条目识别修复（v1.9.4）
+
+- **触发的问题**：聊天/拍照“加到个人信息”对同一张密码详情页截图，分类阶段（`CLASSIFY_INSTRUCTION`）偶尔输出“其他备注”，于是按 `NOTE_INSTRUCTION` 只提取出 `标题/备注 = wenz1260`，生成的条目退化为自定义备注；而编辑页「AI 识别」多数时候分类为“账号密码”，能得到用户名、密码、网址。两条路径共用 `ItemExtractor`，差异只来自分类结果不稳定。
+- **分类提示词**：`ItemExtractionPrompts.CLASSIFY_INSTRUCTION` 增加规则——出现用户名/账号/密码/网站/邮箱/手机号/登录字段、顶部网站域名、或账号详情/密码卡片界面 → 账号密码；仅纯文字便签（WiFi/地址/门禁）→ 其他备注。
+- **备注误分类兜底（`ItemExtractor.extract`）**：当分类结果为 `CUSTOM` 且 `ItemExtraction.noteMayBeAccountCard()` 为真（备注 ≤24 字、标题等于备注、或备注含账号/密码/网站线索）时，用 `safeExtractWith(PASSWORD)` 再识别一次；若 `ItemExtraction.looksLikeAccount()` 为真（`ItemExtractionParser.looksLikeSite(url)` 且账号或密码非空，或邮箱/手机号 + 密码）则改判为 `PASSWORD` 并采用新结果，否则保留备注结果。重读失败/超时静默降级（`safeCall`）。纯 IP（192.168.1.1）不算网站地址，避免 WiFi 便签被误判。
+- **标题与解析**：`GENERIC_TITLES` 增补「密码保险箱界面 / 登录界面 / 账号详情 / ××页面 / ××截图」等界面描述词，并在 `sanitizeTitle` 中丢弃长度 ≤16 且以「界面 / 页面 / 截图 / 页」结尾的标题，回退到 `titleFromUrl`（www.3chuang.net → 3chuang）；`PASSWORD_INSTRUCTION` 新增账号详情页示例并强调标题写域名主体、账号/密码/网址逐字符照抄（区分 z/c、0/o、1/l）。
+- **新增解析辅助**：`ItemExtractionParser.looksLikeSite / looksLikeEmail / looksLikeMobile`（供账号特征判断复用）。
+- **测试**：`ItemExtractorTest` 新增「误判为其他备注的账号截图经账号重读救回」「WiFi 备注带密码线索仍保持自定义」；`ItemExtractionParserTest` 新增「界面描述标题改用域名」「looksLikeAccount 需要真实网站或邮箱/手机号信号」。全部 143 项 JVM 单测通过（原 139 + 4）。

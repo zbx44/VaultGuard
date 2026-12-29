@@ -32,6 +32,37 @@ data class ItemExtraction(
         get() = type == ItemType.PASSWORD && password.isNotBlank() &&
             (username.isBlank() || username == password)
 
+    /**
+     * 是否具备真实的账号条目特征（用于把被误判为“其他备注”的账号截图救回来）：
+     * 至少有密码/账号，并且出现了像样的网站地址，或账号本身是邮箱/手机号。
+     * 普通便签里提到的 WiFi 密码、IP 管理地址、座机电话不会满足，避免把备注误改成账号。
+     */
+    fun looksLikeAccount(): Boolean {
+        if (type != ItemType.PASSWORD) return false
+        val user = username.trim()
+        val hasPass = password.isNotBlank()
+        val hasUser = user.isNotBlank()
+        val site = url.isNotBlank() && ItemExtractionParser.looksLikeSite(url)
+        if (site && (hasPass || hasUser)) return true
+        if (hasPass && (ItemExtractionParser.looksLikeEmail(user) || ItemExtractionParser.looksLikeMobile(user))) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * “其他备注”的结果是否可能是账号/密码截图被误分类：
+     * 备注很短、标题与备注相同，或备注里出现用户名/密码/网站等账号线索。
+     * 命中后会再用账号提示词识别一次，确认像账号才改判，否则保留备注结果。
+     */
+    fun noteMayBeAccountCard(): Boolean {
+        if (type != ItemType.CUSTOM) return false
+        val n = note.trim()
+        if (n.isEmpty()) return false
+        if (n.length <= 24 || n == title.trim()) return true
+        return ACCOUNT_HINT.containsMatchIn(n)
+    }
+
     /** 标题为空时按类型与字段生成可读标题 */
     fun suggestedTitle(): String = title.ifBlank {
         when (type) {
@@ -42,6 +73,14 @@ data class ItemExtraction(
             ItemType.PASSWORD -> username.takeIf { it.isNotBlank() && it != password } ?: "账号信息"
             else -> "图片识别条目"
         }.take(80)
+    }
+
+    private companion object {
+        /** 备注里出现这些词，说明可能是被误判成“其他备注”的账号截图 */
+        val ACCOUNT_HINT = Regex(
+            "用户名|账号|帐号|帐户|账户|登录名|密码|网站|网址|站点|username|password|account|login",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
 
@@ -64,6 +103,11 @@ object ItemExtractionPrompts {
 银行卡
 证件
 其他备注
+规则：
+- 图上出现“用户名、账号、密码、网站、邮箱、手机号、登录”等字段，或顶部有网站域名，或界面是账号详情/密码卡片 → 输出：账号密码
+- 图上出现银行卡号、银行名称 → 输出：银行卡
+- 图上出现姓名和身份证号/证件号码 → 输出：证件
+- 只有文字便签、WiFi、地址、门禁等与登录无关的内容 → 输出：其他备注
 输出：
 """.trimIndent()
 
@@ -77,11 +121,12 @@ object ItemExtractionPrompts {
 备注：其他信息
 规则：
 - 图中的字段名可能是“帐户名称 / 账户名称 / 账号 / 用户名 / 邮箱”，它们的值都填到“账号”。
-- 图中的“站点 / 登录地址 / 链接”填到“网址”。
-- 标题写网站或应用名称，不要写“密码 / 账号 / 用户名 / 帐户名称”这些字段名。
+- 图中的“站点 / 登录地址 / 链接 / 网站”填到“网址”。
+- 标题写网站或应用名称：顶部是域名（如 www.example.net）就写域名主体（example）；不要写“密码保险箱界面 / 登录界面 / 密码 / 账号 / 用户名 / 网站”这些界面词或字段名。
 - 看清哪一栏是账号、哪一栏是密码，不要把密码填到账号里。
+- 账号、密码、网址必须逐字符照抄图片（注意区分 z/c、0/o、1/l），不要改写、补全或纠正。
 - 看不清或图中没有的字段写“无”，不要猜测。
-示例：
+示例1：
 图中顶部是 github.com，有“帐户名称 octocat@example.com”“站点 https://github.com/login”“密码 S3cret!Pass”
 输出：
 类型：账号
@@ -89,6 +134,15 @@ object ItemExtractionPrompts {
 账号：octocat@example.com
 密码：S3cret!Pass
 网址：https://github.com/login
+备注：无
+示例2：
+图中顶部是 www.example.net，页面有“用户名 13800138000”“密码 Passw0rd”“网站 www.example.net”“备注 未添加任何备注”
+输出：
+类型：账号
+标题：example
+账号：13800138000
+密码：Passw0rd
+网址：www.example.net
 备注：无
 """.trimIndent()
 
@@ -179,11 +233,14 @@ object ItemExtractionParser {
     )
     private val NONE_PREFIX = listOf("未添加", "没有添加", "未填写", "未设置", "暂无")
 
-    /** 这些词是字段标签而不是标题：小模型常把“密码”“账号”当标题输出，必须丢弃后重新生成 */
+    /** 这些词是字段标签或界面描述而不是标题：小模型常把“密码”“密码保险箱界面”当标题输出，必须丢弃后重新生成 */
     private val GENERIC_TITLES = setOf(
         "密码", "账号", "帐号", "账户", "帐户", "用户名", "登录名", "账号密码", "帐号密码",
         "个人信息", "信息", "资料", "网站", "网址", "链接", "应用", "标题", "名称", "内容",
         "图片", "截图", "未知", "其他", "其它", "笔记", "备注", "资料信息",
+        "密码保险箱界面", "密码保险箱", "密码保险箱页面", "保险箱界面", "密码管理界面", "密码管理器",
+        "账号密码界面", "账号详情", "账号界面", "个人信息界面", "登录界面", "登录页面", "登录页",
+        "界面", "页面", "网页", "网页截图", "手机截图", "屏幕截图", "截图界面", "应用界面",
         "password", "account", "login", "username", "title", "name", "info", "information",
         "credential", "credentials", "note", "screenshot", "image"
     )
@@ -490,13 +547,14 @@ object ItemExtractionParser {
         }.take(80)
     }
 
-    /** 丢弃“密码/账号/用户名”等字段标签；标题本身就是域名时转成网站名 */
+    /** 丢弃“密码/账号/用户名”等字段标签与“××界面/页面/截图”等界面描述；标题本身就是域名时转成网站名 */
     private fun sanitizeTitle(raw: String): String {
         var t = raw.trim().trim('“', '”', '"', '「', '」', '\'', '`').trim()
         if (t.isEmpty()) return ""
         val head = t.substringBefore('：').substringBefore(':').trim().lowercase(Locale.ROOT)
         val low = t.lowercase(Locale.ROOT)
         if (head in GENERIC_TITLES || low in GENERIC_TITLES) return ""
+        if (t.length <= 16 && (t.endsWith("界面") || t.endsWith("页面") || t.endsWith("截图") || t.endsWith("页"))) return ""
         if (t.startsWith("http://", true) || t.startsWith("https://", true)) {
             t = titleFromUrl(t).ifBlank { return "" }
         }
@@ -579,6 +637,36 @@ object ItemExtractionParser {
     private fun looksLikeUrl(value: String): Boolean =
         value.startsWith("http://", true) || value.startsWith("https://", true) ||
             (value.contains('.') && !value.contains(' ') && !value.contains('@'))
+
+    /**
+     * 是否像真实网站地址（如 www.example.net、https://github.com/login），
+     * 排除纯 IP（192.168.1.1）与本地地址，避免把路由器管理地址当成账号网址。
+     */
+    fun looksLikeSite(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty() || s.contains(' ')) return false
+        val withScheme = if (s.contains("://")) s else "https://$s"
+        val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
+            ?: s.substringAfter("://").substringBefore('/').substringBefore(':').substringBefore('?')
+        val h = host.lowercase(Locale.ROOT).removePrefix("www.")
+        if (h.isEmpty() || h.contains(' ') || h == "localhost") return false
+        val labels = h.split('.').filter { it.isNotEmpty() }
+        if (labels.size < 2) return false
+        val tld = labels.last()
+        return tld.length >= 2 && tld.all { it in 'a'..'z' }
+    }
+
+    fun looksLikeEmail(value: String): Boolean {
+        val v = value.trim()
+        val at = v.indexOf('@')
+        if (at <= 0 || at != v.lastIndexOf('@')) return false
+        val host = v.substring(at + 1)
+        return host.contains('.') && !host.startsWith('.') && !host.endsWith('.') && !host.contains(' ')
+    }
+
+    /** 中国大陆 11 位手机号 */
+    fun looksLikeMobile(value: String): Boolean =
+        Regex("^1[3-9]\\d{9}$").matches(value.trim())
 
     private fun extractPasswordHint(text: String): String {
         val m = Regex("(?i)密码\\s*[:：]\\s*([^\\s，,。；;]+)").find(text) ?: return ""

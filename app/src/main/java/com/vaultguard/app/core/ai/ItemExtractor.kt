@@ -21,17 +21,21 @@ class ItemExtractor(
 ) {
     suspend fun extract(bytes: ByteArray, forcedType: ItemType? = null): ItemExtraction {
         val currentBudget = budget()
-        val type = forcedType ?: classify(bytes, currentBudget)
-        val raw = call(
-            bytes = bytes,
-            instruction = ItemExtractionPrompts.instructionFor(type),
-            maxTokens = ItemExtractionPrompts.maxTokensFor(type),
-            timeoutMs = currentBudget.timeoutMs
-        )
-        var parsed = ItemExtractionParser.parse(raw, forcedType = type)
+        var effectiveType = forcedType ?: classify(bytes, currentBudget)
+        var parsed = extractWith(bytes, effectiveType, currentBudget)
+
+        // 分类可能把账号/密码/网站截图误判成“其他备注”：结果很短或带账号线索时，
+        // 再用账号提示词识别一次；只有确实读到网站/邮箱/手机号 + 密码才改判，普通便签保持备注。
+        if (forcedType == null && effectiveType == ItemType.CUSTOM && parsed.noteMayBeAccountCard()) {
+            val asAccount = safeExtractWith(bytes, ItemType.PASSWORD, currentBudget)
+            if (asAccount != null && asAccount.looksLikeAccount()) {
+                effectiveType = ItemType.PASSWORD
+                parsed = asAccount
+            }
+        }
 
         // 账号可疑（为空或与密码相同）且不是“其他备注”时，用短提示词只补读标题与账号一次
-        val repairType = when (type) {
+        val repairType = when (effectiveType) {
             ItemType.PASSWORD -> ItemType.PASSWORD
             null -> parsed.type
             else -> null
@@ -57,6 +61,28 @@ class ItemExtractor(
             parsed = parsed.copy(type = ItemType.CUSTOM, username = "", password = "", url = "")
         }
         return parsed
+    }
+
+    /** 按指定类型调用提示词并解析；失败/超时向上抛出（界面显示识别失败或按超时降级） */
+    private suspend fun extractWith(bytes: ByteArray, type: ItemType?, budget: AiBudget): ItemExtraction {
+        val raw = call(
+            bytes = bytes,
+            instruction = ItemExtractionPrompts.instructionFor(type),
+            maxTokens = ItemExtractionPrompts.maxTokensFor(type),
+            timeoutMs = budget.timeoutMs
+        )
+        return ItemExtractionParser.parse(raw, forcedType = type)
+    }
+
+    /** 增强步骤（如备注误分类后的账号重读）：失败或超时返回 null，由调用方保留原结果降级 */
+    private suspend fun safeExtractWith(bytes: ByteArray, type: ItemType?, budget: AiBudget): ItemExtraction? {
+        val raw = safeCall(
+            bytes = bytes,
+            instruction = ItemExtractionPrompts.instructionFor(type),
+            maxTokens = ItemExtractionPrompts.maxTokensFor(type),
+            timeoutMs = budget.timeoutMs
+        ) ?: return null
+        return ItemExtractionParser.parse(raw, forcedType = type)
     }
 
     private suspend fun classify(bytes: ByteArray, b: AiBudget): ItemType? {

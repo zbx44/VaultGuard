@@ -181,6 +181,42 @@ class ItemExtractionParserTest {
     }
 
     @Test
+    fun uiDescriptionTitleIsReplacedByDomainName() {
+        // 复现：模型把标题写成“密码保险箱界面”，应改用网址域名主体
+        val raw = """
+            类型：账号
+            标题：密码保险箱界面
+            账号：13568950367
+            密码：wenz1260
+            网址：www.3chuang.net
+            备注：未添加任何备注
+        """.trimIndent()
+        val result = ItemExtractionParser.parse(raw)
+        assertEquals(ItemType.PASSWORD, result.type)
+        assertEquals("3chuang", result.title)
+        assertEquals("13568950367", result.username)
+        assertEquals("wenz1260", result.password)
+        assertEquals("www.3chuang.net", result.url)
+        assertEquals("", result.note)
+        assertTrue(result.looksLikeAccount())
+    }
+
+    @Test
+    fun looksLikeAccountNeedsRealSiteOrAccountSignal() {
+        fun parsed(raw: String) = ItemExtractionParser.parse(raw, forcedType = ItemType.PASSWORD)
+
+        assertTrue(
+            parsed("标题：GitHub\n账号：octocat@example.com\n密码：S3cret!Pass\n网址：github.com").looksLikeAccount()
+        )
+        assertTrue(parsed("标题：某App\n账号：13800138000\n密码：abc12345").looksLikeAccount())
+        // 路由器管理地址（纯 IP）+ 一个 WiFi 密码 不算账号
+        assertFalse(parsed("标题：WiFi\n密码：abc12345\n网址：192.168.1.1").looksLikeAccount())
+        assertFalse(parsed("标题：门禁\n密码：1234").looksLikeAccount())
+        assertTrue(ItemExtractionParser.looksLikeSite("https://github.com/login"))
+        assertFalse(ItemExtractionParser.looksLikeSite("192.168.1.1"))
+    }
+
+    @Test
     fun unreadableImageHasNoUsefulInfo() {
         val result = ItemExtractionParser.parse("类型：其他\n标题：无\n备注：看不清")
         assertFalse(result.hasUsefulInfo)

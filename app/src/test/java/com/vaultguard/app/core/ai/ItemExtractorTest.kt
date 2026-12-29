@@ -176,6 +176,68 @@ class ItemExtractorTest {
     }
 
     @Test
+    fun accountScreenshotMisclassifiedAsNoteIsRecoveredByPasswordRead() = runTest {
+        // 复现：聊天里拍照新增，分类误判成“其他备注”，只读出 标题=wenz1260、备注=wenz1260
+        val recorder = RecordingAnalyze { index, instruction, _ ->
+            when (index) {
+                1 -> "其他备注"
+                2 -> {
+                    assertTrue(instruction.contains("其他备注"))
+                    "类型：其他\n标题：wenz1260\n备注：wenz1260"
+                }
+                3 -> {
+                    // 备注结果太短 → 再用账号提示词识别一次，结果完整就改判为账号
+                    assertTrue(instruction.contains("这是密码保险箱里的一张“账号密码”图片"))
+                    """
+                        类型：账号
+                        标题：密码保险箱界面
+                        账号：13568950367
+                        密码：wenz1260
+                        网址：www.3chuang.net
+                        备注：未添加任何备注
+                    """.trimIndent()
+                }
+                else -> error("账号信息已完整，不应再补读")
+            }
+        }
+        val extractor = ItemExtractor(analyze = recorder::analyze)
+        val result = extractor.extract(byteArrayOf(1))
+
+        assertEquals(3, recorder.calls)
+        assertEquals(ItemType.PASSWORD, result.type)
+        assertEquals("3chuang", result.title)
+        assertEquals("13568950367", result.username)
+        assertEquals("wenz1260", result.password)
+        assertEquals("www.3chuang.net", result.url)
+        assertEquals("", result.note)
+        assertTrue(result.looksLikeAccount())
+    }
+
+    @Test
+    fun noteStaysCustomWhenPasswordRereadIsNotAnAccount() = runTest {
+        val recorder = RecordingAnalyze { index, instruction, _ ->
+            when (index) {
+                1 -> "其他备注"
+                2 -> "类型：其他\n标题：WiFi 密码\n备注：家里 WiFi：Home-5G；密码：abc12345；管理地址：192.168.1.1"
+                3 -> {
+                    // 备注里带“密码”线索 → 会尝试按账号再读一次，但没有网站/邮箱/手机号，结果不能被当成账号
+                    assertTrue(instruction.contains("账号密码"))
+                    "类型：账号\n账号：Home-5G\n密码：abc12345\n网址：192.168.1.1"
+                }
+                else -> error("普通备注不应触发补读")
+            }
+        }
+        val extractor = ItemExtractor(analyze = recorder::analyze)
+        val result = extractor.extract(byteArrayOf(1))
+
+        assertEquals(3, recorder.calls)
+        assertEquals(ItemType.CUSTOM, result.type)
+        assertEquals("WiFi 密码", result.title)
+        assertEquals("家里 WiFi：Home-5G；密码：abc12345；管理地址：192.168.1.1", result.note)
+        assertEquals("", result.username)
+    }
+
+    @Test
     fun extractionTimeoutGivesReadableError() = runTest {
         val recorder = RecordingAnalyze { index, _, _ ->
             when (index) {
