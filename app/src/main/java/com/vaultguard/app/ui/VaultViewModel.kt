@@ -30,6 +30,9 @@ import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.uc.UcBatchText
+import com.vaultguard.app.core.uc.UcImportBatchResult
+import com.vaultguard.app.core.uc.UcImportFailure
 import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
@@ -915,41 +918,71 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var ucJob: Job? = null
 
-    /** 导入 UC 视频（单文件或 m3u8+ts）；可取消，失败弹出可读原因，不留下半成品 */
-    fun importUcVideo(
+    /**
+     * 批量导入 UC 视频（可多选）：按清单顺序逐个导入，单个失败不中断后续；
+     * 全部完成后统一刷新列表并把结果交回导入页（用于从待导入清单移除成功项、决定是否跳转）。
+     * 取消只回滚当前正在导入的视频，之前已完成的保留；回调仍会返回已成功的下标。
+     */
+    fun importUcVideos(
         context: Context,
-        request: UcImportRequest,
+        requests: List<UcImportRequest>,
         keyBytes: ByteArray?,
-        onDone: (String?) -> Unit
+        onFinished: (UcImportBatchResult) -> Unit
     ) {
-        if (ucJob?.isActive == true) return
+        if (requests.isEmpty() || ucJob?.isActive == true) return
         ucJob = viewModelScope.launch {
-            _uiState.update { it.copy(ucProgress = "准备导入…", ucError = null) }
+            val total = requests.size
+            val successIds = ArrayList<String>()
+            val succeededIndexes = LinkedHashSet<Int>()
+            val failures = ArrayList<UcImportFailure>()
+            var cancelled = false
+            val keyCopy = keyBytes?.copyOf()
             try {
-                val entry = repository.importUcVideo(context, request, keyBytes) { message ->
-                    _uiState.update { it.copy(ucProgress = message) }
+                _uiState.update { it.copy(ucProgress = "准备导入…", ucError = null) }
+                for ((index, request) in requests.withIndex()) {
+                    val name = request.displayName
+                    _uiState.update {
+                        it.copy(ucProgress = UcBatchText.progress(index, total, name))
+                    }
+                    try {
+                        val entry = repository.importUcVideo(context, request, keyCopy) { message ->
+                            _uiState.update {
+                                it.copy(ucProgress = UcBatchText.progress(index, total, name, message))
+                            }
+                        }
+                        successIds.add(entry.id)
+                        succeededIndexes.add(index)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        failures.add(UcImportFailure(index, name, t.message ?: "导入失败"))
+                    }
                 }
-                _uiState.update { it.copy(ucProgress = null, ucError = null) }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } finally {
+                keyCopy?.fill(0)
+                _uiState.update { it.copy(ucProgress = null) }
                 clearImageCache()
+                refresh()
+            }
+
+            val result = UcImportBatchResult(total, successIds, succeededIndexes, failures, cancelled)
+            if (cancelled) {
+                _uiState.update { it.copy(ucError = null) }
+                showToast(UcBatchText.cancelToast(successIds.size))
+            } else {
+                val summary = UcBatchText.errorSummary(result)
+                _uiState.update { it.copy(ucError = summary) }
+                if (summary == null && successIds.isNotEmpty()) {
+                    showToast(UcBatchText.completeToast(successIds.size, requests.first().displayName))
+                }
                 // 同步更新视频列表，保证跳转播放页时新条目已在 state.videoEntries 中
                 runCatching { repository.videoEntries() }.getOrNull()?.let { latest ->
                     _uiState.update { it.copy(videoEntries = latest) }
                 }
-                refresh()
-                showToast("已导入 UC 视频：${entry.name}（已加密存储）")
-                onDone(entry.id)
-            } catch (_: CancellationException) {
-                _uiState.update { it.copy(ucProgress = null) }
-                clearImageCache()
-                refresh()
-                showToast("已取消导入，未留下任何文件")
-                onDone(null)
-            } catch (t: Throwable) {
-                _uiState.update { it.copy(ucProgress = null) }
-                refresh()
-                _uiState.update { it.copy(ucError = t.message ?: "导入失败") }
-                onDone(null)
             }
+            onFinished(result)
         }
     }
 

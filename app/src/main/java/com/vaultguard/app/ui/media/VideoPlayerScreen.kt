@@ -11,17 +11,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,10 +56,16 @@ import androidx.media3.ui.PlayerView
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaSource
 
+/** 可选播放倍速：支持 5 倍速，满足快速浏览长视频的需求 */
+private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 5f)
+
+private fun formatPlaybackSpeed(speed: Float): String =
+    if (speed == speed.toInt().toFloat()) "${speed.toInt()}×" else "${speed}×"
+
 /**
  * 应用内加密视频播放页：
  *  - ExoPlayer 通过 VideoDataSource 直接读取分块密文并按需解密，不产生明文临时文件；
- *  - 支持播放/暂停、拖动进度、时间显示（PlayerView 内置控制条）与全屏横屏；
+ *  - 支持播放/暂停、拖动进度、时间显示（PlayerView 内置控制条）、0.5×～5× 倍速（含 5 倍速）与全屏横屏；
  *  - 切到后台自动暂停；离开页面或保险箱锁定时释放播放器、清空内存缓冲。
  */
 @UnstableApi
@@ -67,14 +82,22 @@ fun VideoPlayerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var playbackSpeed by rememberSaveable(entry.id) { mutableStateOf(1f) }
+    var speedMenuExpanded by remember { mutableStateOf(false) }
     val exoPlayer = remember(entry.id) {
         ExoPlayer.Builder(context).build().apply {
             val source = ProgressiveMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(MediaItem.fromUri("siyu-video://${entry.id}"))
             setMediaSource(source)
+            setPlaybackSpeed(playbackSpeed)
             prepare()
             playWhenReady = true
         }
+    }
+
+    // 倍速只影响播放速率（音调保持不变）；切换条目时重置回 1×
+    LaunchedEffect(playbackSpeed, exoPlayer) {
+        exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
     DisposableEffect(entry.id) {
@@ -176,6 +199,46 @@ fun VideoPlayerScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            // 倍速选择：1× 正常，最高 5×
+            Box {
+                TextButton(onClick = { speedMenuExpanded = true }) {
+                    Text(
+                        text = formatPlaybackSpeed(playbackSpeed),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White
+                    )
+                }
+                DropdownMenu(
+                    expanded = speedMenuExpanded,
+                    onDismissRequest = { speedMenuExpanded = false }
+                ) {
+                    PLAYBACK_SPEEDS.forEach { speed ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (speed == 1f) "${formatPlaybackSpeed(speed)}（正常）"
+                                    else formatPlaybackSpeed(speed)
+                                )
+                            },
+                            onClick = {
+                                playbackSpeed = speed
+                                exoPlayer.setPlaybackSpeed(speed)
+                                speedMenuExpanded = false
+                            },
+                            trailingIcon = if (playbackSpeed == speed) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "当前倍速"
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                }
             }
             IconButton(onClick = onAddToAlbum) {
                 Icon(

@@ -59,7 +59,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.model.MediaEntry
-import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.chat.ChatHistoryScreen
@@ -163,6 +162,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     var playerFullscreen by remember { mutableStateOf(false) }
     // 本地 AI 当前是否可用（性能自检预算非「不可用」档）；不可用时关闭所有 AI 入口
     val aiAvailable = state.aiProfile?.budget?.available == true
+    // UC 批量导入进行中：只允许点击导入页顶部的「取消导入」，顶栏返回也一并禁用
+    val ucImporting = route == Route.UcImport && state.ucProgress != null
 
     LaunchedEffect(state.unlocked) {
         if (!state.unlocked) {
@@ -263,7 +264,10 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     navigationIcon = {
                         val parent = route.parent()
                         if (parent != null) {
-                            IconButton(onClick = { route = parent }) {
+                            IconButton(
+                                onClick = { if (!ucImporting) route = parent },
+                                enabled = !ucImporting
+                            ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                             }
                         }
@@ -566,17 +570,15 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     progress = state.ucProgress,
                     error = state.ucError,
                     onDismissError = { viewModel.dismissUcError() },
-                    onStartSingle = { uri, name, key ->
-                        viewModel.importUcVideo(activity, UcImportRequest.SingleFile(uri, name), key) { id ->
-                            if (id != null) route = Route.VideoPlayer(id)
-                        }
+                    onStartImport = { requests, key, onFinished ->
+                        viewModel.importUcVideos(activity, requests, key, onFinished)
                     },
-                    onStartPlaylist = { treeUri, playlistUri, name, key ->
-                        viewModel.importUcVideo(
-                            activity,
-                            UcImportRequest.Playlist(treeUri, playlistUri, name),
-                            key
-                        ) { id -> if (id != null) route = Route.VideoPlayer(id) }
+                    onOpenAfterImport = { result ->
+                        if (result.total == 1 && result.successIds.size == 1) {
+                            route = Route.VideoPlayer(result.successIds.first())
+                        } else if (result.successIds.isNotEmpty()) {
+                            route = Route.Video
+                        }
                     },
                     onCancelImport = { viewModel.cancelUcImport() }
                 )

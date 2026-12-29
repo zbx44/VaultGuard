@@ -43,6 +43,8 @@ import com.vaultguard.app.core.uc.UcUnsupportedException
 import androidx.media3.datasource.DataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
@@ -52,6 +54,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface UnlockResult {
     data object Success : UnlockResult
@@ -108,6 +111,10 @@ class VaultRepository(
 ) {
     private var session: VaultSession? = null
     private var cachedFile: VaultFile? = null
+    /** 串行化视频缩略图回填，避免列表/回收站同时为同一条目重复解密 */
+    private val thumbMutex = Mutex()
+    /** 已确认无法提取首帧的视频 ID，避免每次刷新列表都反复尝试 */
+    private val thumbBackfillFailed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     val isInitialized: Boolean get() = store.exists()
     val isUnlocked: Boolean get() = session?.isLocked == false
@@ -676,6 +683,16 @@ class VaultRepository(
 
     private fun sealVideoThumb(context: Context, uri: Uri, id: String, vmk: ByteArray): ByteArray? {
         val bitmap = MediaAlbumService.extractVideoFrame(context, uri, 360) ?: return null
+        return sealBitmapThumb(bitmap, id, vmk)
+    }
+
+    /** 从已加密入库的视频密文提取第一帧并封装为加密缩略图（不产生明文临时文件） */
+    private fun sealVideoThumbFromEncrypted(file: File, id: String, vmk: ByteArray): ByteArray? {
+        val bitmap = MediaAlbumService.extractEncryptedVideoFrame(file, vmk, id, 360) ?: return null
+        return sealBitmapThumb(bitmap, id, vmk)
+    }
+
+    private fun sealBitmapThumb(bitmap: Bitmap, id: String, vmk: ByteArray): ByteArray? {
         return try {
             val out = ByteArrayOutputStream()
             if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)) return null
@@ -696,10 +713,31 @@ class VaultRepository(
         else -> "video/mp4"
     }
 
-    /** 解密视频缩略图（JPEG 字节）；没有缩略图返回 null */
+    /**
+     * 解密视频缩略图（JPEG 字节）。
+     * 若该视频还没有缩略图（旧版导入的 m3u8 合并视频、或导入时提取失败），
+     * 则从加密视频回填第一帧并加密保存，保证视频列表默认都有缩略图。
+     */
     suspend fun readMediaThumb(id: String): ByteArray? = withContext(Dispatchers.IO) {
         val vmk = requireSession().masterKey
-        val sealed = mediaStore.read(id, ".thumb") ?: return@withContext null
+        mediaStore.read(id, ".thumb")?.let { return@withContext MediaCrypto.openThumb(vmk, id, it) }
+        val sealed = thumbMutex.withLock {
+            mediaStore.read(id, ".thumb") ?: run {
+                if (id in thumbBackfillFailed) return@withLock null
+                if (!mediaStore.fileFor(id).exists()) return@withLock null
+                val generated = runCatching {
+                    sealVideoThumbFromEncrypted(mediaStore.fileFor(id), id, vmk)
+                }.getOrNull()
+                if (generated == null) {
+                    // 锁定/切换会话导致的失败不记入永久失败表，重新解锁后仍可回填
+                    if (isUnlocked) thumbBackfillFailed.add(id)
+                    null
+                } else {
+                    runCatching { mediaStore.write(id, generated, ".thumb") }
+                    generated
+                }
+            }
+        } ?: return@withContext null
         MediaCrypto.openThumb(vmk, id, sealed)
     }
 
@@ -917,7 +955,6 @@ class VaultRepository(
             var durationMs = 0L
             var width = 0
             var height = 0
-            var thumbUri: Uri? = null
             when (request) {
                 is UcImportRequest.SingleFile -> {
                     val sniff = BufferedInputStream(
@@ -967,7 +1004,6 @@ class VaultRepository(
                     durationMs = info.durationMs
                     width = info.width
                     height = info.height
-                    thumbUri = request.uri
                 }
                 is UcImportRequest.Playlist -> {
                     val docs = SafDocuments.listChildren(context, request.treeUri)
@@ -1001,14 +1037,15 @@ class VaultRepository(
                     durationMs = result.durationMs
                 }
             }
-            onProgress("写入索引…")
-            // 单文件尝试生成首帧缩略图；m3u8 合并流没有可直接 seek 的源 URI，列表使用占位图标
-            thumbUri?.let { uri ->
-                runCatching {
-                    val sealedThumb = sealVideoThumb(context, uri, id, vmk)
-                    if (sealedThumb != null) mediaStore.write(id, sealedThumb, ".thumb")
-                }
+            onProgress("生成视频缩略图…")
+            // 统一从已写入的 SYV1 密文提取第一帧（m3u8 合并流与单文件都适用，不落明文临时文件）；
+            // 单文件若密文提取失败，再回退到原 URI。缩略图失败不影响视频入库（列表回填逻辑会再尝试）。
+            runCatching {
+                val sealedThumb = sealVideoThumbFromEncrypted(target, id, vmk)
+                    ?: (request as? UcImportRequest.SingleFile)?.let { sealVideoThumb(context, it.uri, id, vmk) }
+                if (sealedThumb != null) mediaStore.write(id, sealedThumb, ".thumb")
             }
+            onProgress("写入索引…")
             val active = requireSession()
             val entries = readMediaIndex(currentFile(), active.masterKey).entries.toMutableList()
             val entry = MediaEntry(
@@ -1110,6 +1147,7 @@ class VaultRepository(
             indexCache = null
             store.write(clean)
             mediaStore.purgeAll()
+            thumbBackfillFailed.clear()
             runCatching { auditFile.delete() }
             runCatching { chatFile.delete() }
             runCatching { aiProfileFile.delete() }
@@ -1145,6 +1183,7 @@ class VaultRepository(
         session = null
         cachedFile = null
         indexCache = null
+        thumbBackfillFailed.clear()
     }
 
     companion object {

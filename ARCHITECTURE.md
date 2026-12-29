@@ -1,9 +1,9 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.2（versionCode 18）
+> 版本基线：v1.9.3（versionCode 19）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
-> 最近一次对照源码核对：2026-12-28。
+> 最近一次对照源码核对：2026-12-29。
 
 ---
 
@@ -804,9 +804,9 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 | 网络分片 / 网络密钥地址 | 不支持 | 离线产品不联网，提示导出 MP4 |
 | UC 私有加密格式 | 不支持（不逆向） | 内容嗅探失败 → 统一引导「从 UC 导出为 MP4」，不静默失败 |
 
-实现文件：`core/uc/HlsPlaylist.kt`（`HlsPlaylistParser`、`Aes128Key`）、`UcFormatDetector.kt`、`UcImporter.kt`（纯 Kotlin 可 JVM 单测）、`UcAndroid.kt`（SAF 列表/读取、`UcFolderResolver`、`UcLocalScan`）、`UcErrors.kt`；仓储存根 `VaultRepository.importUcVideo(context, request, userKeyBytes, onProgress)`；界面 `ui/uc/UcImportScreen.kt`、`VaultViewModel.importUcVideo/cancelUcImport`。
+实现文件：`core/uc/HlsPlaylist.kt`（`HlsPlaylistParser`、`Aes128Key`）、`UcFormatDetector.kt`、`UcImporter.kt`（纯 Kotlin 可 JVM 单测）、`UcAndroid.kt`（SAF 列表/读取、`UcFolderResolver`、`UcLocalScan`）、`UcErrors.kt`；仓储存根 `VaultRepository.importUcVideo(context, request, userKeyBytes, onProgress)`；界面 `ui/uc/UcImportScreen.kt`、`VaultViewModel.importUcVideos/cancelUcImport`（v1.9.3 起批量）。
 
-导入流程：`UcImporter` 用 `HlsConcatInputStream` 顺序合并分片（AES-128 分片用 `CipherInputStream` 流式解密，同一时刻只保留一个分片流）或包装单文件输入流，直接输入 `VideoCrypto.encryptToFile(..., CHUNK_SIZE=1 MiB)` 写入 `<id>.enc.tmp`，完成后 `renameTo(<id>.enc)`；全程不写明文临时文件。`importUcVideo` 在写索引前若异常/取消（`coroutineContext.ensureActive()` 抛出 `CancellationException`）会删除 `.tmp`、目标密文与缩略图，不写入媒体索引（无半成品条目）。入库元数据：`source=MediaSource.UC`、`tags=["UC"]`、`mime=video/mp2t`（分片合并）或按文件名推断、`durationMs` 来自 `#EXTINF` 累加或 `MediaMetadataRetriever`、单文件额外生成加密首帧缩略图；合并流无源 URI，列表用占位图标。密文即标准 SYV1，播放复用 `VideoDataSource` + ExoPlayer（随机 seek、暂停恢复、锁库后重新解锁再打开继续播放，无明文临时文件）。
+导入流程：`UcImporter` 用 `HlsConcatInputStream` 顺序合并分片（AES-128 分片用 `CipherInputStream` 流式解密，同一时刻只保留一个分片流）或包装单文件输入流，直接输入 `VideoCrypto.encryptToFile(..., CHUNK_SIZE=1 MiB)` 写入 `<id>.enc.tmp`，完成后 `renameTo(<id>.enc)`；全程不写明文临时文件。`importUcVideo` 在写索引前若异常/取消（`coroutineContext.ensureActive()` 抛出 `CancellationException`）会删除 `.tmp`、目标密文与缩略图，不写入媒体索引（无半成品条目）。入库元数据：`source=MediaSource.UC`、`tags=["UC"]`、`mime=video/mp2t`（分片合并）或按文件名推断、`durationMs` 来自 `#EXTINF` 累加或 `MediaMetadataRetriever`。v1.9.3 起缩略图统一在密文写入后从 SYV1 密文提取第一帧生成（`sealVideoThumbFromEncrypted`；单文件失败时回退原 URI）；旧版缺少缩略图的视频由 `readMediaThumb` 在列表加载时回填。密文即标准 SYV1，播放复用 `VideoDataSource` + ExoPlayer（随机 seek、暂停恢复、锁库后重新解锁再打开继续播放，无明文临时文件）。
 
 `UcFolderResolver`（v1.8.1）解析顺序：① 按 SAF 文档 ID 精确匹配（m3u8 同目录文件）；② 将相对路径按 `/` 分段，从所选文件夹（即 m3u8 所在目录）沿名称逐级进入子目录查找（`SafDocuments.listChildren(context, treeUri, parentDocId)` 列出任意子目录，结果按目录 ID 缓存，避免 500+ 分片重复查询）；③ 最后在所选文件夹根目录按文件名兜底。密钥 URI 复用同一解析器，因此 `xxx.m3u8_contents/0.key` 也能自动定位。
 
@@ -827,3 +827,19 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - `VaultRepository.trashMedia(ids)` 只写 `deletedAt`（可恢复）；`restoreTrash(ids)` 清零；`emptyTrash()` 先落盘新索引再删密文与缩略图。相册/视频列表（`allEntries`）、AI 可搜索媒体（`searchableMedia`）、查重、备份打包均过滤已移入回收站的条目。
 - UI 删除入口（相册网格、查看页、视频列表、播放页、聊天卡片确认卡）统一调用 `trashMedia`/`trash_media`；回收站页 `ui/media/TrashScreen.kt` 支持逐条恢复与清空。条目图片备注仍为永久删除（绑定条目，不进入回收站）。
 - 播放页顶部显示来源（UC / 夸克 / 本机）、标签与相册，提供「加入相册」（弹窗输入相册名，写入 `album`）与「移入回收站」（确认后 trash，可撤销）。
+
+### 14.4 视频倍速、首帧缩略图与 UC 批量导入（v1.9.3）
+
+- **倍速播放**：`ui/media/VideoPlayerScreen.kt` 维护 `playbackSpeed`（`rememberSaveable(entry.id)`，默认 `1f`，切换条目重置），顶栏 `TextButton` 弹出 `DropdownMenu`，可选 `0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 / 3 / 5`；选择后调用 `ExoPlayer.setPlaybackSpeed()`，`LaunchedEffect(playbackSpeed, exoPlayer)` 保持同步。Media3 以 `PlaybackParameters` 支持 5f 速率并保持原音调，播放/暂停、拖动进度、全屏横屏不受影响。
+- **首帧缩略图**：
+  - 新增 `core/media/EncryptedVideoDataSource.kt`：继承 `android.media.MediaDataSource`，包装 `VideoCrypto.openReader(file, key, id)`，提供 `getSize()` 与按偏移的 `readAt()`（按需解密 SYV1 分块，读取/校验失败返回 -1），`close()` 释放 reader。
+  - `MediaAlbumService.extractEncryptedVideoFrame(file, vmk, id, maxEdge)` 通过 `MediaMetadataRetriever.setDataSource(MediaDataSource)` 读取首帧，依次尝试 `getFrameAtTime(0L, OPTION_CLOSEST_SYNC)` → `getFrameAtTime(-1L)` → `getFrameAtTime(0L, OPTION_CLOSEST)`，再缩放至最长边 ≤ maxEdge；普通 URI 的 `extractVideoFrame` 复用同一取帧与缩放逻辑。
+  - `VaultRepository.sealVideoThumbFromEncrypted` 把首帧压缩为 JPEG（质量 72）并用 `MediaCrypto.sealThumb` 加密；`importUcVideo` 对 m3u8 合并流与单文件统一从已写入的 SYV1 密文生成缩略图（单文件失败时回退到原 URI 提取），m3u8 不再使用占位图标。
+  - `readMediaThumb` 读不到 `<id>.thumb.enc` 时，在 `thumbMutex` 保护下从加密视频回填第一帧并加密写盘（`thumbBackfillFailed` 记录无法解码的视频 ID，避免反复尝试；`lock()` 与导入备份时清空，且锁定状态下不记入失败表）。这样升级前已导入的 UC m3u8 视频在打开列表/回收站时自动补上缩略图，全程不产生明文临时文件。
+- **批量导入与结果模型**：`core/uc/UcBatch.kt` 定义 `UcImportFailure(index, name, message)`、`UcImportBatchResult(total, successIds, succeededIndexes, failures, cancelled)` 与纯文案工具 `UcBatchText`（进度前缀、错误汇总、完成/取消提示）。`VaultViewModel.importUcVideos(context, requests, keyBytes, onFinished)` 逐项调用 `VaultRepository.importUcVideo`；单项失败仅记录并继续，`CancellationException` 置 `cancelled=true`，`finally` 中清理密钥副本、清空 `ucProgress`、清图片缓存并 `refresh()`；未取消时一次性同步 `videoEntries` 再调用 `onFinished(result)`。取消只回滚当前正在导入的视频（由仓库的取消清理逻辑保证），之前完成的保留。
+- **导入页交互（`ui/uc/UcImportScreen.kt`）**：
+  - 页面状态：`folderScan`（最近一次扫描的文件夹及 m3u8 列表）、`selectedDocs`（默认全选，可勾选/全选/取消全选）、`queue: List<UcQueueItem>`（`key` 去重；Playlist 的 key 为 `playlist:<treeUri>|<playlistUri>`，SingleFile 的 key 为 `file:<uri>`）。点「加入待导入清单」后清空当前文件夹列表，可继续选其他文件夹继续累积。
+  - 「选择视频文件（可多选）」使用 `ActivityResultContracts.OpenMultipleDocuments()`；在 IO 线程读取每个文件前 512 字节用 `UcFormatDetector.sniff` 判定，`SINGLE_VIDEO` 加入队列，m3u8 提示改用文件夹方式，不支持/不可读分别计数提示。
+  - 进度卡 `ImportProgressPanel` 位于页面最外层 Column 顶部（固定不滚动）；当 `progress != null`（即 `state.ucProgress != null`）时，下方滚动区域被 `matchParentSize` 的半透明 `Box` + `pointerInput` 消费全部指针事件覆盖，所有按钮/复选框/清单操作也额外设 `enabled = !importing`；`BackHandler(enabled = importing) {}` 拦截系统返回，`VaultApp` 在 `ucImporting` 时禁用顶栏返回按钮，确保除「取消导入」外不能执行其他操作。
+  - 结果处理：`onFinished` 用 `succeededIndexes` 从 `queue` 中移除已成功项（失败/取消未完成项保留供重试）；`!cancelled && failures.isEmpty() && successIds.isNotEmpty()` 时由 `VaultApp.onOpenAfterImport` 决定跳转——单条进入播放页、多条返回视频列表；有失败时留在导入页并弹窗展示 `UcBatchText.errorSummary`（成功项已入库、失败项保留在清单）；全部失败同样弹窗并可调整后重试。
+- **测试**：新增 `app/src/test/java/com/vaultguard/app/core/uc/UcBatchTest.kt`（进度文案、全部失败/部分失败汇总、取消/完成提示与 `allSucceeded` 语义）；既有 `UcImportTest` 覆盖单文件/m3u8/AES-128/取消回滚；全部 139 项 JVM 单测通过。

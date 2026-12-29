@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
+import com.vaultguard.app.core.media.EncryptedVideoDataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -493,23 +494,58 @@ object MediaAlbumService {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            val frame = runCatching {
-                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            }.getOrNull() ?: runCatching { retriever.getFrameAtTime(-1L) }.getOrNull() ?: return null
-            val longest = maxOf(frame.width, frame.height)
-            if (longest <= maxEdge || longest == 0) {
-                frame
-            } else {
-                val scale = maxEdge.toFloat() / longest
-                val w = (frame.width * scale).toInt().coerceAtLeast(1)
-                val h = (frame.height * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(frame, w, h, true).also { if (it !== frame) frame.recycle() }
-            }
+            val frame = extractFirstFrame(retriever) ?: return null
+            scaleFrame(frame, maxEdge)
         } catch (_: Throwable) {
             null
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    /**
+     * 从 SYV1 分块加密的视频密文中取首帧（不落明文临时文件），用于：
+     * - UC m3u8 合并导入完成后生成缩略图；
+     * - 视频列表为缺少缩略图的旧条目回填第一帧。
+     */
+    fun extractEncryptedVideoFrame(
+        file: File,
+        vmk: ByteArray,
+        id: String,
+        maxEdge: Int = 360
+    ): Bitmap? {
+        var source: EncryptedVideoDataSource? = null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val opened = EncryptedVideoDataSource(file, id, vmk)
+            source = opened
+            retriever.setDataSource(opened)
+            val frame = extractFirstFrame(retriever) ?: return null
+            scaleFrame(frame, maxEdge)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { source?.close() }
+        }
+    }
+
+    private fun extractFirstFrame(retriever: MediaMetadataRetriever): Bitmap? =
+        runCatching {
+            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }.getOrNull()
+            ?: runCatching { retriever.getFrameAtTime(-1L) }.getOrNull()
+            ?: runCatching {
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+            }.getOrNull()
+
+    private fun scaleFrame(frame: Bitmap, maxEdge: Int): Bitmap {
+        val longest = maxOf(frame.width, frame.height)
+        if (longest <= maxEdge || longest == 0) return frame
+        val scale = maxEdge.toFloat() / longest
+        val w = (frame.width * scale).toInt().coerceAtLeast(1)
+        val h = (frame.height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(frame, w, h, true).also { if (it !== frame) frame.recycle() }
     }
 
     suspend fun loadVideoThumbnail(context: Context, uri: Uri, maxEdge: Int = 320): Bitmap? =
