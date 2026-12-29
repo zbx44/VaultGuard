@@ -42,34 +42,34 @@ class ActionPlannerBudgetTest {
     fun highBudgetUsesFullPromptAndTokens() = runTest {
         val llm = RecordingLlm { _, _ -> validAccount }
         val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.HIGH) })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
-        assertEquals(listOf(220), llm.maxTokens)
-        assertTrue(llm.prompts.single().contains("示例5："))
+        assertEquals(listOf(96), llm.maxTokens)
+        assertTrue(llm.prompts.single().contains("示例4："))
     }
 
     @Test
     fun mediumBudgetTrimsFewShotAndMaxTokens() = runTest {
         val llm = RecordingLlm { _, _ -> validAccount }
         val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.MEDIUM) })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
-        assertEquals(listOf(192), llm.maxTokens)
-        assertTrue(llm.prompts.single().contains("示例3："))
+        assertEquals(listOf(80), llm.maxTokens)
+        assertTrue(llm.prompts.single().contains("示例2："))
+        assertFalse(llm.prompts.single().contains("示例3："))
         assertFalse(llm.prompts.single().contains("示例4："))
-        assertFalse(llm.prompts.single().contains("示例5："))
     }
 
     @Test
     fun lowBudgetUsesSingleShotAndFallsBackWithoutRetry() = runTest {
         val llm = RecordingLlm { _, _ -> "这不是 JSON" }
         val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.LOW) })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Fallback)
         val message = (decision as ActionDecision.Fallback).message
         assertTrue(message.contains("单次尝试"))
         assertEquals(1, llm.calls)
-        assertEquals(listOf(128), llm.maxTokens)
+        assertEquals(listOf(64), llm.maxTokens)
         assertTrue(llm.prompts.single().contains("示例1："))
         assertFalse(llm.prompts.single().contains("示例2："))
     }
@@ -78,7 +78,7 @@ class ActionPlannerBudgetTest {
     fun lowBudgetStillResolvesValidJson() = runTest {
         val llm = RecordingLlm { _, _ -> validAccount }
         val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.LOW) })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
         assertEquals(1, llm.calls)
     }
@@ -91,7 +91,7 @@ class ActionPlannerBudgetTest {
         }
         val budget = AiBudget.forTier(AiTier.LOW).copy(timeoutMs = 50L)
         val planner = ActionPlanner(llm = llm, budgetProvider = { budget })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Fallback)
         val message = (decision as ActionDecision.Fallback).message
         assertTrue(message.contains("超时"))
@@ -112,7 +112,7 @@ class ActionPlannerBudgetTest {
         }
         val budget = AiBudget.forTier(AiTier.MEDIUM).copy(timeoutMs = 50L)
         val planner = ActionPlanner(llm = timed, budgetProvider = { budget })
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Fallback)
         assertTrue((decision as ActionDecision.Fallback).message.contains("超时"))
         assertEquals(2, timed.calls)
@@ -123,10 +123,10 @@ class ActionPlannerBudgetTest {
         var current = AiBudget.UNAVAILABLE
         val llm = RecordingLlm { _, _ -> validAccount }
         val planner = ActionPlanner(llm = llm, budgetProvider = { current })
-        assertTrue(planner.plan("找 GitHub 账号") is ActionDecision.Fallback)
+        assertTrue(planner.plan("帮我找一下上周的照片") is ActionDecision.Fallback)
         assertEquals(0, llm.calls)
         current = AiBudget.forTier(AiTier.HIGH)
-        assertTrue(planner.plan("找 GitHub 账号") is ActionDecision.Execute)
+        assertTrue(planner.plan("帮我找一下上周的照片") is ActionDecision.Execute)
         assertEquals(1, llm.calls)
     }
 

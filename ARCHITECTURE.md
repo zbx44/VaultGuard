@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.5（versionCode 21）
+> 版本基线：v1.9.6（versionCode 22）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-29。
 
@@ -858,3 +858,14 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **根因**：`VideoPlayerScreen` 切换全屏时执行 `activity.requestedOrientation = SCREEN_ORIENTATION_SENSOR_LANDSCAPE`，`MainActivity` 未声明 `configChanges`，系统在旋转时重建 Activity；`VaultApp` 的 `route` 与 `playerFullscreen` 都是 `remember`（不跨 Activity 重建保存），重建后初始路由为 `Route.Home`，所以一进全屏就回到首页，ExoPlayer 也被释放重建。
 - **修复**：`app/src/main/AndroidManifest.xml` 的 `MainActivity` 增加 `android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale"`。旋转与进入/退出全屏仅回调 `onConfigurationChanged`，不重建 Activity；`route`、`playerFullscreen`、ExoPlayer 与 `VideoPlayerScreen` 的全屏 `DisposableEffect` 保持存活，播放连续、退出全屏回到播放页。
 - **测试数据仿真化**：仓库内（测试、提示词示例、README/PRODUCT/ARCHITECTURE 与说明文档）已清除真实手机号、密码、邮箱、用户名和站点域名，统一替换为 `13800138000` / `DemoPass123` / `demo_user` / `demo@example.com` / `www.example.net`（标题示例 `Example`）；提示词示例使用虚构域名 `example.net`。全部 143 项 JVM 单测通过。
+
+### 14.7 聊天规划提速与等待提示（v1.9.6）
+
+- **根因**：`ActionPrompts` 旧版为长说明 + 6 个长示例（约 900+ token），且要求完整 JSON（约 50 token）。0.8B 模型在手机上 6.1 token/s，生成约 8 秒、预填充再占数秒，`ChatViewModel` 只有静态「正在理解你的话…」，且明确账号查询也要先走模型（模型判 unknown 后再由 `RulePlanner` 兜底，等于白等一次）。
+- **规则快路径**：`ActionPlanner.plan` 在预算可用性检查与空输入检查之后、调用模型之前执行 `RulePlanner.fallback(input)?.let { return ActionDecision.Execute(it) }`；`BLOCK_WORDS`/`MEDIA_WORDS` 仍保证写操作与媒体请求不被规则接管，不可用档位仍先返回 `Fallback`。
+- **紧凑输出格式**：`ActionPrompts.TOOL_GUIDE` 精简为工具/参数说明与规则，`FEW_SHOT_EXAMPLES` 精简为 4 条（查条目密码、找照片、加标签、不支持意图），`buildUserPrompt/buildRetryPrompt` 结构不变；`ActionPlanParser.parse` 先按原 JSON 解析，失败或没有 JSON 时调用 `parseCompact` 逐行尝试一行式指令：
+  - 格式 `tool|key=value|...`，未知工具用 `unknown`；`mediaIds/tags/add/remove` 用逗号（兼容中文逗号、顿号）分隔；`limit` 必须是 1..50 整数；`mediaType/timeRange` 校验枚举；参数名必须在工具白名单内，值受 `FORBIDDEN_VALUE`、长度与 `validatePerTool` 约束；
+  - 紧凑解析成功时固定 `confidence = 0.9`；JSON 解析时缺少 `confidence` 也默认 `0.9`（`DEFAULT_CONFIDENCE`），`needConfirm` 仍由 `ActionPlanner.decide` 对写工具强制为 true。
+- **预算调整**：`AiBudget` 默认/各档 `maxTokens` 96/80/64，`fewShotCount` 4/2/1；`AiSelfCheckTest` 与 `ActionPlannerBudgetTest` 同步断言。
+- **交互**：`ChatScreen.ThinkingBubble` 用 `mutableIntStateOf` + 每秒 `delay` 显示已用秒数，3 秒后显示说明文案；其余按钮/输入禁用逻辑不变。
+- **测试**：新增 `ActionPlannerTest.clearAccountQuerySkipsModelForInstantAnswer / acceptsCompactOneLinePlanWithoutJson / compactUnknownAsksForClarification`，`ActionPlanParserTest` 新增紧凑格式、噪音行跳过、非法紧凑指令、缺省 confidence 4 项；更新 `ChatEngineTest`、`ActionPlannerBudgetTest`、`AiSelfCheckTest` 的输入与预算断言。全部 150 项 JVM 单测通过。

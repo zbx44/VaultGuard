@@ -165,7 +165,7 @@ class ChatEngineTest {
     @Test
     fun modelUnavailableProducesFallbackTurn() = runTest {
         val (engine, _, _) = setup()
-        val turn = engine.handle("找 GitHub 账号")
+        val turn = engine.handle("帮我找一下上周的照片")
         assertEquals(ChatTurnKind.FALLBACK, turn.kind)
         assertTrue(turn.text.contains("本地 AI 暂时不可用"))
         assertTrue(turn.cards.isEmpty())
@@ -174,7 +174,6 @@ class ChatEngineTest {
     @Test
     fun auditEntriesStayFreeOfPasswordsAndMediaSearchNeverExposesSecret() = runTest {
         val (engine, _, audit) = setup(
-            """{"intent":"search_accounts","tool":"search_accounts","args":{"query":"GitHub"},"confidence":0.9,"needConfirm":false}""",
             """{"intent":"search_media","tool":"search_media","args":{"mediaType":"any"},"confidence":0.9,"needConfirm":false}"""
         )
         engine.handle("找 GitHub 账号")

@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.9.5（versionCode 21）
+> 当前版本：v1.9.6（versionCode 22）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-29。
 
@@ -131,6 +131,14 @@
 - **问题**：视频播放页点击右上角「全屏」，Activity 因横竖屏配置变化被系统重建，`VaultApp` 的路由状态（`remember`）重置为首页，于是自动跳回首页对话界面、播放中断。
 - **修复**：`AndroidManifest.xml` 的 `MainActivity` 增加 `configChanges`（orientation / screenSize / smallestScreenSize / screenLayout / keyboardHidden / keyboard / navigation / uiMode / density / fontScale），全屏切换横屏时只触发配置变更而不重建 Activity；播放页路由、全屏状态与 ExoPlayer 播放进度都保留，退出全屏同样不再跳页。
 - **仿真数据清理**：代码、测试、提示词示例与文档中不再包含任何真实个人数据；统一使用仿真手机号 `13800138000`、用户名 `demo_user`、密码 `DemoPass123`、邮箱 `demo@example.com`、网站 `www.example.net`。
+
+### 2.12 聊天 AI 响应提速与等待交互（v1.9.6）
+
+- **问题**：自检显示首 token 921ms、生成 6.1 token/s，但发一句话仍约 10 秒才有结果，期间界面只有静态「正在理解你的话…」。原因是每次都要把约 900+ token 的长提示词（长说明 + 6 个长示例）交给 0.8B 模型，再让它生成约 50 token 的完整 JSON。
+- **规则快路径**：`ActionPlanner.plan` 在预算可用且输入非空时，先执行 `RulePlanner.fallback`；明确的账号/密码类查询（如「文档中台密码」「帮我找一下 GitHub 的账号」）直接生成 `search_accounts` 计划返回，不调用模型，即时出结果；写操作/媒体类请求仍不接管、交给模型或追问。
+- **提示词与输出精简**：`ActionPrompts` 改为精简说明 + 4 个短示例（HIGH/MEDIUM/LOW 分别带 4/2/1 个），模型默认只输出一行 `工具|参数=值`（约 8~15 token）；`ActionPlanParser` 新增紧凑指令解析（兼容 `输出：` 前缀、全角竖线、空白、句号、逗号分隔列表、跳过示例/解释行），仍保留原 JSON 解析并允许省略 `confidence`（默认 0.9）。
+- **预算收紧**：`AiBudget` 的 `maxTokens` 降为 HIGH 96 / MEDIUM 80 / LOW 64，few-shot 数改为 4 / 2 / 1；超时与重试策略不变。
+- **等待提示**：`ChatScreen` 的思考气泡每秒刷新「已用 N 秒」，3 秒后追加说明（文字请求提示首次使用先加载模型、密码/账号查询无需等待；图片请求提示识别需要几秒）。
 
 ### 2.6 明确不做 / 已取消的范围
 

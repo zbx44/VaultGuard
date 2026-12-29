@@ -32,10 +32,10 @@ enum class AiDegradation(val label: String) {
 @Serializable
 data class AiBudget(
     val tier: AiTier = AiTier.HIGH,
-    val maxTokens: Int = 220,
+    val maxTokens: Int = 96,
     val timeoutMs: Long = 25_000L,
     val retries: Int = 1,
-    val fewShotCount: Int = 5,
+    val fewShotCount: Int = 4,
     val degradation: AiDegradation = AiDegradation.NONE
 ) {
     /** 是否可用；不可用档位关闭 AI 入口，ActionPlanner 直接走规则兜底 */
@@ -45,23 +45,24 @@ data class AiBudget(
         fun forTier(tier: AiTier): AiBudget = when (tier) {
             AiTier.HIGH -> AiBudget(
                 tier = tier,
-                maxTokens = 220,
+                // 规划器只输出一行指令（约 8~15 token），96 足够且能避免模型跑题后长时间生成
+                maxTokens = 96,
                 timeoutMs = 25_000L,
                 retries = 1,
-                fewShotCount = 5,
+                fewShotCount = 4,
                 degradation = AiDegradation.NONE
             )
             AiTier.MEDIUM -> AiBudget(
                 tier = tier,
-                maxTokens = 192,
+                maxTokens = 80,
                 timeoutMs = 35_000L,
                 retries = 1,
-                fewShotCount = 3,
+                fewShotCount = 2,
                 degradation = AiDegradation.TRIM_PROMPT
             )
             AiTier.LOW -> AiBudget(
                 tier = tier,
-                maxTokens = 128,
+                maxTokens = 64,
                 timeoutMs = 50_000L,
                 retries = 0,
                 fewShotCount = 1,

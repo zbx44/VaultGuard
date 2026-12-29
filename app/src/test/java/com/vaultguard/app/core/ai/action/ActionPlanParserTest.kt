@@ -113,4 +113,55 @@ class ActionPlanParserTest {
         assertTrue(failure("""{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["m-1"]},"confidence":0.9,"needConfirm":true}""").contains("add"))
         assertTrue(failure("""{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["/data/x"],"add":["a"]},"confidence":0.9,"needConfirm":true}""").contains("mediaIds"))
     }
+
+    @Test
+    fun parsesCompactOneLineInstructions() {
+        val account = success("search_accounts|query=文档中台")
+        assertEquals(Intent.SEARCH_ACCOUNTS, account.intent)
+        assertEquals("search_accounts", account.tool)
+        assertEquals("文档中台", account.args.query)
+        assertEquals(0.9, account.confidence, 0.0001)
+
+        // 带“输出：”前缀、去掉多余空白与末句号也能解析
+        val media = success("输出：search_media | mediaType=photo | query=身份证 | timeRange=last_week。")
+        assertEquals(Intent.SEARCH_MEDIA, media.intent)
+        assertEquals("photo", media.args.mediaType)
+        assertEquals("身份证", media.args.query)
+        assertEquals("last_week", media.args.timeRange)
+
+        val tags = success("update_tags|mediaIds=m-1,m-2|add=旅行,出差|remove=风景")
+        assertEquals(Intent.UPDATE_TAGS, tags.intent)
+        assertEquals(listOf("m-1", "m-2"), tags.args.mediaIds)
+        assertEquals(listOf("旅行", "出差"), tags.args.add)
+        assertEquals(listOf("风景"), tags.args.remove)
+    }
+
+    @Test
+    fun parsesCompactUnknownAndSkipsExampleLines() {
+        val unknown = success("unknown")
+        assertEquals(Intent.UNKNOWN, unknown.intent)
+        assertNull(unknown.tool)
+
+        val withNoise = success("用户：帮我找照片\n输出：search_media|mediaType=video|query=旅行")
+        assertEquals("search_media", withNoise.tool)
+        assertEquals("video", withNoise.args.mediaType)
+        assertEquals("旅行", withNoise.args.query)
+    }
+
+    @Test
+    fun rejectsInvalidCompactInstructions() {
+        assertTrue(failure("search_accounts|query").isNotBlank())
+        assertTrue(failure("search_accounts|password=abc").isNotBlank())
+        assertTrue(failure("search_media|mediaType=audio").isNotBlank())
+        assertTrue(failure("update_tags|add=旅行").isNotBlank())
+        assertTrue(failure("drop_table|query=x").isNotBlank())
+    }
+
+    @Test
+    fun missingConfidenceInJsonDefaultsToConfident() {
+        val plan = success("""{"tool":"search_accounts","args":{"query":"文档中台"}}""")
+        assertEquals("search_accounts", plan.tool)
+        assertEquals(Intent.SEARCH_ACCOUNTS, plan.intent)
+        assertEquals(0.9, plan.confidence, 0.0001)
+    }
 }

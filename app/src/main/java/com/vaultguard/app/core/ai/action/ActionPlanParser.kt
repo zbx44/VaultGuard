@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import java.util.Locale
 
 /** 解析结果：成功给出 [ActionPlan]，失败给出可读原因（由 ActionPlanner 决定重试/兜底） */
 sealed interface PlanParseResult {
@@ -56,10 +57,26 @@ object ActionPlanParser {
     private const val MAX_TEXT = 60
     private const val MAX_TAG = 20
     private const val MAX_LIST = 50
+    private const val DEFAULT_CONFIDENCE = 0.9
+
+    private val COMPACT_PREFIXES = listOf("输出：", "输出:", "答案：", "答案:", "指令：", "指令:", "Output:", "output:")
+    private val UNKNOWN_WORDS = setOf("unknown", "none", "null", "")
+    private val LIST_KEYS = setOf("tags", "mediaIds", "add", "remove")
 
     fun parse(raw: String): PlanParseResult {
         val jsonText = extractJsonObject(raw)
-            ?: return PlanParseResult.Failure("没有找到 JSON 对象")
+        if (jsonText != null) {
+            val jsonResult = parseJson(jsonText)
+            if (jsonResult is PlanParseResult.Success) return jsonResult
+            // 少数输出同时夹带解释与一行指令：JSON 失败时再尝试紧凑行
+            parseCompact(raw)?.let { return it }
+            return jsonResult
+        }
+        parseCompact(raw)?.let { return it }
+        return PlanParseResult.Failure("没有找到 JSON 对象或指令行")
+    }
+
+    private fun parseJson(jsonText: String): PlanParseResult {
         val root = try {
             Json.parseToJsonElement(jsonText)
         } catch (t: Throwable) {
@@ -94,7 +111,8 @@ object ActionPlanParser {
         }
 
         val confidence = when (val c = root["confidence"]) {
-            null, is JsonNull -> 0.0
+            // 精简输出可省略 confidence：合法 JSON 且工具/参数通过校验时视为高置信
+            null, is JsonNull -> DEFAULT_CONFIDENCE
             is JsonPrimitive -> c.doubleOrNull ?: return PlanParseResult.Failure("confidence 必须是数字")
             else -> return PlanParseResult.Failure("confidence 必须是数字")
         }.coerceIn(0.0, 1.0)
@@ -126,6 +144,105 @@ object ActionPlanParser {
                 args = args,
                 confidence = confidence,
                 needConfirm = needConfirm
+            )
+        )
+    }
+
+    /**
+     * 解析一行式紧凑指令（v1.9.6 起模型默认输出格式）：
+     * `工具|key=value|key=value`，如 `search_accounts|query=文档中台`；
+     * 列表参数（mediaIds/tags/add/remove）用逗号分隔；`unknown` 表示无法处理。
+     * 逐行扫描，跳过解释文字、示例行与代码围栏，解析失败返回 null。
+     */
+    private fun parseCompact(raw: String): PlanParseResult? {
+        for (rawLine in raw.lineSequence()) {
+            val candidate = rawLine.trim().trim('`', '"', '“', '”', '\'', ' ')
+            if (candidate.isEmpty() || candidate.startsWith("```")) continue
+            if (candidate.startsWith("用户：") || candidate.startsWith("用户:") || candidate.startsWith("示例")) continue
+            parseCompactCandidate(candidate)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseCompactCandidate(line: String): PlanParseResult? {
+        var text = line
+        for (prefix in COMPACT_PREFIXES) {
+            if (text.startsWith(prefix)) {
+                text = text.removePrefix(prefix).trim()
+                break
+            }
+        }
+        text = text.replace('｜', '|').trim().trim('`', '"', '“', '”', '\'')
+        text = text.trimEnd('。', '；', ';', '.')
+        if (text.isEmpty() || text.contains('{') || text.contains('}')) return null
+        val parts = text.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+
+        val toolRaw = parts.first().lowercase(Locale.ROOT).trim('"', '\'')
+        val tool = when {
+            toolRaw in ALLOWED_TOOLS -> toolRaw
+            toolRaw in UNKNOWN_WORDS -> ""
+            else -> return null
+        }
+
+        val strings = mutableMapOf<String, String>()
+        val lists = mutableMapOf<String, List<String>>()
+        var limit: Int? = null
+        for (part in parts.drop(1)) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) return null
+            val key = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim().trim('"', '\'', '“', '”')
+            if (key !in ALLOWED_TOOLS.getValue(tool)) return null
+            if (value.isEmpty() || value.equals("无", ignoreCase = true) || value.equals("null", ignoreCase = true)) continue
+            if (key == "limit") {
+                limit = value.toIntOrNull()?.takeIf { it in 1..50 } ?: return null
+                continue
+            }
+            if (value.length > MAX_TEXT * 4 || FORBIDDEN_VALUE.matches(value)) return null
+            if (key in LIST_KEYS) {
+                val items = value.split(',', '，', '、')
+                    .map { it.trim().trim('"', '\'', '“', '”') }
+                    .filter { it.isNotEmpty() }
+                if (items.isEmpty() || items.size > MAX_LIST) return null
+                val maxLen = if (key == "mediaIds") 64 else MAX_TAG
+                if (items.any { it.length > maxLen || FORBIDDEN_VALUE.matches(it) }) return null
+                lists[key] = items
+            } else {
+                strings[key] = value
+            }
+        }
+
+        if (tool.isEmpty()) {
+            if (limit != null || strings.isNotEmpty() || lists.isNotEmpty()) return null
+            return PlanParseResult.Success(ActionPlan(Intent.UNKNOWN, null, ActionArgs(), 0.1, false))
+        }
+
+        val mediaType = strings["mediaType"]?.takeIf { it.isNotEmpty() }
+        if (mediaType != null && mediaType !in MEDIA_TYPES) return null
+        val timeRange = strings["timeRange"]?.takeIf { it.isNotEmpty() }
+        if (timeRange != null && timeRange !in TIME_RANGES) return null
+        if (strings.values.any { it.length > MAX_TEXT }) return null
+        val args = ActionArgs(
+            query = strings["query"]?.takeIf { it.isNotEmpty() },
+            tag = strings["tag"]?.takeIf { it.isNotEmpty() },
+            limit = limit,
+            mediaType = mediaType,
+            timeRange = timeRange,
+            albumId = strings["albumId"]?.takeIf { it.isNotEmpty() },
+            tags = lists["tags"]?.takeIf { it.isNotEmpty() },
+            mediaIds = lists["mediaIds"]?.takeIf { it.isNotEmpty() },
+            add = lists["add"]?.takeIf { it.isNotEmpty() },
+            remove = lists["remove"]?.takeIf { it.isNotEmpty() }
+        )
+        val validated = validatePerTool(tool, args).getOrElse { return null }
+        return PlanParseResult.Success(
+            ActionPlan(
+                intent = TOOL_INTENTS.getValue(tool),
+                tool = tool,
+                args = validated,
+                confidence = DEFAULT_CONFIDENCE,
+                needConfirm = false
             )
         )
     }

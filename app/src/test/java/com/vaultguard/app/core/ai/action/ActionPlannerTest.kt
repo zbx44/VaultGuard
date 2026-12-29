@@ -29,14 +29,14 @@ class ActionPlannerTest {
     @Test
     fun executesReadOnlyPlanWithoutConfirmation() = runTest {
         val (planner, llm) = planner(validAccount)
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
         val plan = (decision as ActionDecision.Execute).plan
         assertEquals("search_accounts", plan.tool)
         assertEquals("GitHub", plan.args.query)
         assertFalse(plan.needConfirm)
         assertEquals(1, llm.prompts.size)
-        assertTrue(llm.prompts.first().contains("找 GitHub 账号"))
+        assertTrue(llm.prompts.first().contains("帮我找一下上周的照片"))
     }
 
     @Test
@@ -77,7 +77,7 @@ class ActionPlannerTest {
     @Test
     fun retriesOnceAfterInvalidJsonThenSucceeds() = runTest {
         val (planner, llm) = planner("这不是 JSON", validAccount)
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
         assertEquals(2, llm.prompts.size)
         assertTrue(llm.prompts[1].contains("无法解析") || llm.prompts[1].contains("JSON"))
@@ -86,7 +86,7 @@ class ActionPlannerTest {
     @Test
     fun fallsBackAfterTwoFailures() = runTest {
         val (planner, llm) = planner("坏输出一", "坏输出二")
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Fallback)
         assertTrue((decision as ActionDecision.Fallback).message.isNotBlank())
         assertEquals(2, llm.prompts.size)
@@ -102,7 +102,7 @@ class ActionPlannerTest {
             }
         }
         val planner = ActionPlanner(llm)
-        val decision = planner.plan("找 GitHub 账号")
+        val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Fallback)
         assertTrue((decision as ActionDecision.Fallback).message.contains("本地 AI 暂时不可用"))
         assertEquals(1, llm.calls)
@@ -152,6 +152,38 @@ class ActionPlannerTest {
             val (planner, _) = planner(unknown)
             assertTrue("$text 不应被规则接管", planner.plan(text) is ActionDecision.Clarify)
         }
+    }
+
+    @Test
+    fun clearAccountQuerySkipsModelForInstantAnswer() = runTest {
+        // 旧版对“文档中台密码”也要先跑一次模型（数秒）；现在规则快路径直接出结果
+        val (planner, llm) = planner()
+        val decision = planner.plan("文档中台密码")
+        assertTrue(decision is ActionDecision.Execute)
+        val plan = (decision as ActionDecision.Execute).plan
+        assertEquals("search_accounts", plan.tool)
+        assertEquals("文档中台", plan.args.query)
+        assertTrue("命中规则快路径时不应调用模型", llm.prompts.isEmpty())
+    }
+
+    @Test
+    fun acceptsCompactOneLinePlanWithoutJson() = runTest {
+        val (planner, llm) = planner("search_media|mediaType=photo|query=身份证|timeRange=last_week")
+        val decision = planner.plan("帮我找一下上周的身份证照片")
+        assertTrue(decision is ActionDecision.Execute)
+        val plan = (decision as ActionDecision.Execute).plan
+        assertEquals("search_media", plan.tool)
+        assertEquals("photo", plan.args.mediaType)
+        assertEquals("身份证", plan.args.query)
+        assertEquals("last_week", plan.args.timeRange)
+        assertEquals(1, llm.prompts.size)
+    }
+
+    @Test
+    fun compactUnknownAsksForClarification() = runTest {
+        val (planner, _) = planner("unknown")
+        val decision = planner.plan("帮我给张三转账一百元")
+        assertTrue(decision is ActionDecision.Clarify)
     }
 
     @Test

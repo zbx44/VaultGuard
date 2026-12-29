@@ -14,9 +14,10 @@ fun interface ActionLlm {
  * 把用户自然语言变成 [ActionDecision]：
  * 1. 从预算提供者读取本地 AI 自检档位对应的 [AiBudget]（maxTokens / 超时 / 重试 / few-shot 数量）；
  * 2. 预算为「不可用」时不再调用模型，直接走规则兜底（AI 入口在界面层同步关闭）；
- * 3. 让本地模型按预算内的 few-shot 提示词输出 JSON，严格解析；
- * 4. 解析失败或超时时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
- * 5. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
+ * 3. 明确的账号/密码类查询先走 [RulePlanner] 规则快路径，立即返回结果、不调用模型；
+ * 4. 其余请求让本地模型按预算内的 few-shot 提示词输出一行指令，严格解析；
+ * 5. 解析失败或超时时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
+ * 6. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
  */
 class ActionPlanner(
     private val llm: ActionLlm,
@@ -34,6 +35,8 @@ class ActionPlanner(
         if (input.isBlank()) {
             return ActionDecision.Clarify("请告诉我想做什么，例如「找 GitHub 账号」或「找上周的照片」。")
         }
+        // 规则快路径：明确的账号/密码类查询直接按关键词检索，不调用模型（0.8B 模型一次规划要数秒）
+        RulePlanner.fallback(input)?.let { return ActionDecision.Execute(it) }
         val maxTokens = budget.maxTokens.coerceAtLeast(1)
         val retries = budget.retries.coerceAtLeast(0)
         val first = callLlm(
