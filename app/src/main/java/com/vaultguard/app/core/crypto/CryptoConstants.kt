@@ -21,8 +21,12 @@ object CryptoConstants {
     const val AAD_CHAT = "vaultguard:chat:v1"
     /** 本地 AI 性能自检档案独立加密文件（vault/ai-profile.enc.json） */
     const val AAD_AI_PROFILE = "vaultguard:ai-profile:v1"
+    /** 视频片段索引缓存（vault/index/video_segments/<videoId>.enc.json），AAD 绑定 videoId */
+    const val AAD_VIDEO_INDEX = "vaultguard:video-index:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
+    fun videoIndexAad(videoId: String): ByteArray =
+        "$AAD_VIDEO_INDEX:$videoId".toByteArray(Charsets.UTF_8)
     /** 条目图片备注：AAD 同时绑定条目 ID 与图片 ID，防止密文被挪到其他条目 */
     fun noteAad(itemId: String, imageId: String): ByteArray =
         "vaultguard:note:v1:$itemId:$imageId".toByteArray(Charsets.UTF_8)

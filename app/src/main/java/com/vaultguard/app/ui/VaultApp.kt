@@ -98,7 +98,7 @@ private sealed interface Route {
     data object Duplicates : Route
     data object Video : Route
     data object PickVideo : Route
-    data class VideoPlayer(val id: String) : Route
+    data class VideoPlayer(val id: String, val startMs: Long = 0L) : Route
     data class Detail(val id: String) : Route
     data class NoteViewer(val itemId: String, val index: Int) : Route
     data class Editor(val id: String?) : Route
@@ -340,9 +340,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     loadPhoto = { id, thumbnail -> chatViewModel.loadPhoto(id, thumbnail) },
                     loadVideoThumb = { id -> chatViewModel.loadVideoThumb(id) },
                     onOpenItem = { id -> route = Route.Detail(id) },
-                    onOpenMedia = { item ->
+                    onOpenMedia = { item, tMs ->
                         if (item.isVideo) {
-                            route = Route.VideoPlayer(item.id)
+                            route = Route.VideoPlayer(item.id, tMs)
                         } else {
                             val index = state.mediaEntries.indexOfFirst { it.id == item.id }
                             if (index >= 0) {
@@ -395,7 +395,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         viewModel.scanDuplicates()
                         route = Route.Duplicates
                     },
-                    onAnalyzeAll = { viewModel.analyzeGalleryImages() },
+                    onAnalyzeAll = { force -> viewModel.analyzeGalleryImages(force) },
                     onOrganize = { route = Route.OrganizeAlbum },
                     aiAvailable = aiAvailable
                 )
@@ -434,7 +434,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onPickClick = { route = Route.PickVideo },
                     onOpen = { entry -> route = Route.VideoPlayer(entry.id) },
                     onDelete = { entry -> viewModel.deleteVideo(entry.id) {} },
-                    onImportUc = { route = Route.UcImport }
+                    onImportUc = { route = Route.UcImport },
+                    videoIndexes = state.videoIndexes,
+                    onStartIndex = { entry -> viewModel.startVideoIndex(entry) },
+                    onPauseIndex = { id -> viewModel.pauseVideoIndex(id) },
+                    onReindex = { entry -> viewModel.reindexVideo(entry) },
+                    onDeleteIndex = { id -> viewModel.deleteVideoIndex(id) },
+                    onApplySuggestions = { id -> viewModel.applyVideoTagSuggestions(id) }
                 )
 
                 Route.PickVideo -> VideoPickerScreen(
@@ -455,6 +461,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             entry = entry,
                             dataSourceFactory = viewModel.videoDataSourceFactory(entry.id),
                             fullscreen = playerFullscreen,
+                            startPositionMs = current.startMs,
                             onToggleFullscreen = { playerFullscreen = !playerFullscreen },
                             onBack = {
                                 playerFullscreen = false
@@ -587,6 +594,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     state = state,
                     onAutoLockChange = { viewModel.setAutoLock(it) },
                     onClipboardChange = { viewModel.setClipboardClear(it) },
+                    onVideoAutoIndexChange = { viewModel.setVideoAutoIndex(it) },
                     onChangeMasterPassword = { old, new, done ->
                         viewModel.changeMasterPassword(old, new, done)
                     },

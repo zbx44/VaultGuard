@@ -55,7 +55,25 @@ data class MediaSummary(
     val source: String = "",
     val tags: List<String> = emptyList(),
     val album: String = "",
-    val aiCaption: String = ""
+    val aiCaption: String = "",
+    /** 视频检索命中的片段时间点（按匹配度降序、同分按时间升序）；非视频或未命中为空 */
+    val matchedSegments: List<MediaSegmentHit> = emptyList(),
+    /** 视频 AI 索引进度（仅视频）；null 表示尚未建立索引 */
+    val videoIndexStatus: com.vaultguard.app.core.ai.video.VideoIndexStatus? = null,
+    val videoIndexProcessed: Int = 0,
+    val videoIndexTotal: Int = 0
+)
+
+/**
+ * 安全取帧结果：由 VaultService.getVideoFrame 在内存中解密 SYV1 密文并解码目标时间点画面，
+ * 长边不超过 maxEdge，JPEG 字节只存在于内存；不产生任何明文临时文件。
+ */
+class VideoFrame(
+    val videoId: String,
+    val tMs: Long,
+    val jpegBytes: ByteArray,
+    val width: Int,
+    val height: Int
 )
 
 /** 批量写操作结果：changed 为实际受影响数量，missingIds 为找不到或不允许操作的 ID */
@@ -94,4 +112,17 @@ interface VaultService {
     suspend fun addToAlbum(ids: List<String>, album: String): MediaUpdate
     /** 新增一条个人信息条目（写操作，必须先经确认卡确认），返回新建条目对应的 UI 账号卡 */
     suspend fun createAccount(request: NewAccountRequest): AccountCard
+
+    /**
+     * 安全取帧：按 videoId + tMs 从 SYV1 密文按需解密并解码目标帧，返回内存 JPEG（长边 ≤ maxEdge）。
+     * AI 与索引器只能通过本接口取帧，不接触文件路径、密钥或加密参数；失败返回 null（不抛异常）。
+     * 默认实现返回 null，便于测试用 fake 只覆盖所需方法。
+     */
+    suspend fun getVideoFrame(videoId: String, tMs: Long, maxEdge: Int = 768): VideoFrame? = null
+
+    /**
+     * 视频检索的索引提示（例如「索引中，可先播放或稍后搜索」）；没有需要提示的情况返回空串。
+     * 默认实现返回空串。
+     */
+    suspend fun videoIndexHint(): String = ""
 }

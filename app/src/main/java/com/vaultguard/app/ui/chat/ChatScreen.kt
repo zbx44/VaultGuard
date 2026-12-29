@@ -87,6 +87,7 @@ import com.vaultguard.app.core.ai.tools.AccountCard
 import com.vaultguard.app.core.ai.tools.MediaSummary
 import com.vaultguard.app.core.ai.tools.PendingAction
 import com.vaultguard.app.core.ai.tools.ResultCardData
+import com.vaultguard.app.core.ai.video.VideoIndexStatus
 import com.vaultguard.app.core.model.MediaSource
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
@@ -116,7 +117,7 @@ fun ChatScreen(
     loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
     loadVideoThumb: suspend (String) -> ImageBitmap?,
     onOpenItem: (String) -> Unit,
-    onOpenMedia: (MediaSummary) -> Unit,
+    onOpenMedia: (MediaSummary, Long) -> Unit,
     onOpenItems: () -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
@@ -471,7 +472,7 @@ private fun MessageItem(
     onCancel: (Long) -> Unit,
     onCopy: (String, String) -> Unit,
     onOpenItem: (String) -> Unit,
-    onOpenMedia: (MediaSummary) -> Unit,
+    onOpenMedia: (MediaSummary, Long) -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenItems: () -> Unit,
@@ -688,7 +689,7 @@ private fun MediaCard(
     items: List<MediaSummary>,
     loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
     loadVideoThumb: suspend (String) -> ImageBitmap?,
-    onOpenMedia: (MediaSummary) -> Unit,
+    onOpenMedia: (MediaSummary, Long) -> Unit,
     onPickAlbum: (List<String>) -> Unit,
     onPickTag: (List<String>) -> Unit,
     onTrash: (List<String>) -> Unit
@@ -713,7 +714,8 @@ private fun MediaCard(
                                 item = item,
                                 loadPhoto = loadPhoto,
                                 loadVideoThumb = loadVideoThumb,
-                                onClick = { onOpenMedia(item) },
+                                onClick = { onOpenMedia(item, 0L) },
+                                onOpenAt = { tMs -> onOpenMedia(item, tMs) },
                                 onPickAlbum = { onPickAlbum(listOf(item.id)) },
                                 onPickTag = { onPickTag(listOf(item.id)) },
                                 onTrash = { onTrash(listOf(item.id)) }
@@ -733,6 +735,7 @@ private fun MediaCell(
     loadPhoto: suspend (String, Boolean) -> ImageBitmap?,
     loadVideoThumb: suspend (String) -> ImageBitmap?,
     onClick: () -> Unit,
+    onOpenAt: (Long) -> Unit,
     onPickAlbum: () -> Unit,
     onPickTag: () -> Unit,
     onTrash: () -> Unit
@@ -818,6 +821,50 @@ private fun MediaCell(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (item.isVideo && item.matchedSegments.isNotEmpty()) {
+            Text(
+                text = "命中时间点（点击跳转播放）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            item.matchedSegments.forEach { hit ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .clickable { onOpenAt(hit.tMs) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "▶ ${formatDuration(hit.tMs)}  ${hit.desc}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hit.tags.isNotEmpty()) {
+                        Text(
+                            text = hit.tags.joinToString("、"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        if (item.isVideo) {
+            val status = item.videoIndexStatus
+            if (status != null && status != VideoIndexStatus.COMPLETED && status != VideoIndexStatus.FAILED) {
+                Text(
+                    text = "索引中，可先播放或稍后搜索（${item.videoIndexProcessed}/${item.videoIndexTotal} 帧）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             CellAction("相册", onPickAlbum)

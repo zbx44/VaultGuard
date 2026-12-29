@@ -26,6 +26,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ fun SettingsScreen(
     state: VaultUiState,
     onAutoLockChange: (Int) -> Unit,
     onClipboardChange: (Int) -> Unit,
+    onVideoAutoIndexChange: (Boolean) -> Unit = {},
     onChangeMasterPassword: (CharArray, CharArray, (Boolean) -> Unit) -> Unit,
     onShareExport: () -> Unit,
     onExportToUri: (Uri) -> Unit,
@@ -223,6 +225,30 @@ fun SettingsScreen(
                     enabled = !state.busy && state.llmStatus.totalBytes > 0,
                     danger = true,
                     modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        SectionCard("视频 AI 索引") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "导入后自动建视频索引",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "每 60 秒抽 1 帧，在后台用本地模型逐帧识别，生成加密片段索引用于自然语言找视频；" +
+                            "仅高/中档位自动排队，低档或不可用默认不自动，可在「加密视频」中手动点「建索引」。索引只是缓存，不直接改视频正式标签。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = state.videoAutoIndex,
+                    onCheckedChange = onVideoAutoIndexChange
                 )
             }
         }

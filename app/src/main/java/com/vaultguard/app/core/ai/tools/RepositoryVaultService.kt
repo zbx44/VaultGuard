@@ -1,5 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
+import com.vaultguard.app.core.ai.video.VideoIndexStatus
+import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.model.FieldKind
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.MediaEntry
@@ -51,7 +53,7 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         val tags = query.tags.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val album = query.albumId?.trim().orEmpty()
         val limit = query.limit.coerceIn(1, 50)
-        return repository.searchableMedia()
+        val candidates = repository.searchableMedia()
             .asSequence()
             .filter { entry ->
                 when (query.mediaType) {
@@ -65,14 +67,59 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
             .filter { entry ->
                 tags.isEmpty() || tags.all { t -> entry.tags.any { it.equals(t, ignoreCase = true) } }
             }
-            .filter { entry ->
-                if (tokens.isEmpty()) return@filter true
-                val hay = mediaSearchText(entry)
-                tokens.all { hay.contains(it) }
-            }
-            .take(limit)
-            .map { it.toSummary() }
             .toList()
+
+        // 视频除原有名称/标签/相册文本匹配外，还检索加密片段索引；命中片段按匹配度降序、同分按时间升序返回
+        val ranked = candidates.mapNotNull { entry ->
+            val index = if (entry.isVideo) repository.readVideoSegmentIndex(entry.id) else null
+            val textMatch = tokens.isEmpty() || tokens.all { mediaSearchText(entry).contains(it) }
+            val hits = if (entry.isVideo && tokens.isNotEmpty() && index != null) {
+                VideoSegmentSearch.match(tokens, index.segments, VideoSegmentSearch.DEFAULT_MAX_HITS)
+            } else {
+                emptyList()
+            }
+            if (!textMatch && hits.isEmpty()) return@mapNotNull null
+            RankedMedia(entry, hits, index, hits.maxOfOrNull { it.score } ?: 0)
+        }
+            .sortedWith(
+                compareByDescending<RankedMedia> { it.hitScore > 0 }
+                    .thenByDescending { it.hitScore }
+                    .thenByDescending { it.entry.addedAt }
+            )
+            .take(limit)
+
+        return ranked.map { it.entry.toSummary(it.index, it.hits) }
+    }
+
+    private data class RankedMedia(
+        val entry: MediaEntry,
+        val hits: List<MediaSegmentHit>,
+        val index: VideoSegmentIndex?,
+        val hitScore: Int
+    )
+
+    override suspend fun getVideoFrame(videoId: String, tMs: Long, maxEdge: Int): VideoFrame? =
+        repository.readVideoFrame(videoId, tMs, maxEdge)
+
+    override suspend fun videoIndexHint(): String {
+        val videos = repository.searchableMedia().filter { it.isVideo }
+        if (videos.isEmpty()) return ""
+        var pending = 0
+        var unindexed = 0
+        for (video in videos) {
+            val index = repository.readVideoSegmentIndex(video.id)
+            when {
+                index == null -> unindexed++
+                index.status == VideoIndexStatus.QUEUED ||
+                    index.status == VideoIndexStatus.RUNNING ||
+                    index.status == VideoIndexStatus.PAUSED -> pending++
+            }
+        }
+        return when {
+            pending > 0 -> "索引中，可先播放或稍后搜索"
+            unindexed > 0 -> "部分视频尚未建立 AI 索引，可在「加密视频」中手动建索引"
+            else -> ""
+        }
     }
 
     override suspend fun mediaByIds(ids: List<String>): List<MediaSummary> =
@@ -245,7 +292,10 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         )
     }
 
-    private fun MediaEntry.toSummary(): MediaSummary = MediaSummary(
+    private fun MediaEntry.toSummary(
+        index: VideoSegmentIndex? = null,
+        hits: List<MediaSegmentHit> = emptyList()
+    ): MediaSummary = MediaSummary(
         id = id,
         name = name,
         isVideo = isVideo,
@@ -255,6 +305,10 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         source = source,
         tags = tags,
         album = album,
-        aiCaption = aiCaption
+        aiCaption = aiCaption,
+        matchedSegments = hits,
+        videoIndexStatus = index?.status,
+        videoIndexProcessed = index?.processedFrames ?: 0,
+        videoIndexTotal = index?.totalFrames ?: 0
     )
 }

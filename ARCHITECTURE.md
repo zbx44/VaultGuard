@@ -1,9 +1,9 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.6（versionCode 22）
+> 版本基线：v1.9.7（versionCode 23）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
-> 最近一次对照源码核对：2026-12-29。
+> 最近一次对照源码核对：2026-12-30。
 
 ---
 
@@ -869,3 +869,19 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **预算调整**：`AiBudget` 默认/各档 `maxTokens` 96/80/64，`fewShotCount` 4/2/1；`AiSelfCheckTest` 与 `ActionPlannerBudgetTest` 同步断言。
 - **交互**：`ChatScreen.ThinkingBubble` 用 `mutableIntStateOf` + 每秒 `delay` 显示已用秒数，3 秒后显示说明文案；其余按钮/输入禁用逻辑不变。
 - **测试**：新增 `ActionPlannerTest.clearAccountQuerySkipsModelForInstantAnswer / acceptsCompactOneLinePlanWithoutJson / compactUnknownAsksForClarification`，`ActionPlanParserTest` 新增紧凑格式、噪音行跳过、非法紧凑指令、缺省 confidence 4 项；更新 `ChatEngineTest`、`ActionPlannerBudgetTest`、`AiSelfCheckTest` 的输入与预算断言。全部 150 项 JVM 单测通过。
+
+### 14.8 照片重新 AI 分析与视频 AI 索引（v1.9.7）
+
+- **相册重新分析**：`VaultViewModel.analyzeGalleryImages(forceReanalyze: Boolean = false)`；`MediaGalleryScreen` 在 `entries.all { it.aiCaption.isNotBlank() }` 时把按钮文案改为「重新 AI 分析全部」，点击弹 `ConfirmDialog` 后传 `true`；`forceReanalyze=true` 时目标为全部相册图片，逐张 `readMediaBytes → localLlm.describeImage → saveMediaAiResult` 覆盖写入，字节读完 `wipe()`。
+- **模块划分（新增）**：
+  - `core/ai/video/VideoIndexModels.kt`：`VideoIndexStatus`（QUEUED/RUNNING/PAUSED/COMPLETED/FAILED）、`VideoSegment`、`VideoSegmentIndex`（计算属性 `totalFrames/processedFrames/isComplete/isResumableAfterUnlock/isStale`）、`VideoIndexTimeline`（60s 间隔抽帧时间点）、`VideoSegmentParser`、`VideoSegmentPrompts`（PROMPT_VERSION=1，单帧 JSON 指令）、`VideoSegmentAggregator`（片段标签频次聚合建议）。
+  - `core/ai/video/VideoIndexCipher.kt`：`seal(vmk, index)` / `open(vmk, videoId, text)`；明文索引 JSON → `AesGcmCipher.encrypt(vmk, plain, CryptoConstants.videoIndexAad(videoId))` → `SealedBlob` JSON；`CryptoConstants.AAD_VIDEO_INDEX = "vaultguard:video-index:v1"`、`videoIndexAad(videoId)` 绑定视频 ID。
+  - `core/ai/video/VideoIndexEngine.kt`：`VideoSegmentAnalyzer`（`fun interface`，生产实现走 `localLlm.describeImage`，测试 fake）、`VideoIndexStore`（`load/save/delete/list` 抽象，索引器不碰路径/密钥）、`VideoIndexer`（run/processFrame/callModel；时间点生成 → 跳过已完成/已跳过 → 每帧取帧+识别+解析 → 立即 save → 最终 status 与建议标签；`MAX_ATTEMPTS=2`、`DEFAULT_MAX_TOKENS=96`、`DEFAULT_TIMEOUT_MS=60s`、`DEFAULT_MAX_EDGE=768`；帧字节 `fill(0)`）。
+  - `core/ai/video/VideoIndexManager.kt`：后台队列与状态；`indexes: StateFlow<Map<String, VideoSegmentIndex>>`；`enqueueAfterImport`（开关 + 档位 HIGH/MEDIUM 才入队）、`start/resume/reindex/pause/deleteIndex/applySuggestions/onLocked/onUnlocked/refreshFromStore/clearMemory`；`workerJob` 串行消费 `ArrayDeque<QueueItem>`，`ensureWorker` 以 `synchronized` 防重入，取消收尾在 `finally` + `withContext(NonCancellable)` 中保存 `PAUSED` 或删除索引。
+  - `core/ai/tools/VideoSegmentSearch.kt`：`MediaSegmentHit(tMs,desc,tags,score)` 与 `VideoSegmentSearch.match(tokens, segments, maxHits)`（desc 命中 +2、tag 命中/包含 +1，按分数降序、同分按时间升序）。
+  - `core/storage/RepositoryVideoIndexStore.kt`：`VideoIndexStore` → `VaultRepository` 的加密封装适配。
+- **取帧链路**：`VaultService.getVideoFrame(videoId, tMs, maxEdge=768)`（默认返回 null）→ `RepositoryVaultService` → `VaultRepository.readVideoFrame`（校验非回收站/是视频/时长范围 → `MediaAlbumService.extractEncryptedVideoFrameAt(mediaStore.fileFor(id), vmk, id, tMs, maxEdge)`）→ `EncryptedVideoDataSource`（复用 `VideoCrypto.openReader` 分块解密）+ `MediaMetadataRetriever.setDataSource(MediaDataSource)`；取帧 `OPTION_CLOSEST_SYNC → OPTION_CLOSEST → OPTION_PREVIOUS_SYNC → (t=0) 首帧回退`，`scaleFrame` 长边 ≤ maxEdge，`encodeJpeg(bitmap, 82)` 得内存 JPEG，Bitmap 在 finally `recycle()`，无任何明文临时文件；`VaultRepository` 持有 `videoIndexCache` 内存缓存，`lock()`/`importFromUri()` 清空。
+- **索引文件与生命周期**：`VaultRepository` 文件路径 `File(store.rootDir, "index/video_segments/<safeId>.enc.json")`，写入同目录 `.tmp` + `fd.sync()` + rename；`read/save/delete/listVideoIndexes` 都需已解锁会话；`deleteMedia`/`emptyTrash`/`importFromUri` 清理对应索引（`trashMedia` 保留，恢复后仍能检索或重建）；`listVideoIndexes` 用文件名还原 videoId 并用 AAD 解密校验内容 `videoId` 一致。
+- **检索**：`RepositoryVaultService.searchMedia` 对候选项读取索引（`readVideoSegmentIndex`，内存缓存）；文本命中 `mediaSearchText` 或视频片段命中 `VideoSegmentSearch.match` 任一成立即入结果，按“有片段命中优先 → 命中分降序 → addedAt 降序”排序后 `take(limit)`；`MediaSummary` 扩展字段带默认值（`matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`）；`VaultService.videoIndexHint()` 由 `RepositoryVaultService` 统计 QUEUED/RUNNING/PAUSED 返回「索引中，可先播放或稍后搜索」、无索引时返回手动建索引提示；`ToolRegistry.executeSearchMedia` 将 `matchedSegments[{tMs,timeSec,desc,tags}]` 与 `indexStatus/indexProcessed/indexTotal` 写入 `modelView`，文本追加 `（提示）`。
+- **UI**：`VaultApp` 的 `Route.VideoPlayer(id, startMs=0L)`；`VideoPlayerScreen(startPositionMs=0L)` 在创建 ExoPlayer 时/`LaunchedEffect` 中 `seekTo`；`ChatScreen` 的 `MediaCard/MediaCell` 展示 `命中时间点` 与 `索引中，可先播放或稍后搜索（N/M 帧）`，`onOpenMedia(item, tMs)` 上抛；`VideoGalleryScreen/VideoCard` 接收 `videoIndexes` 与五个索引回调，卡片渲染 `VideoIndexStatusRow` + `LinearProgressIndicator` + 操作文案；`SettingsStore.videoAutoIndex`（SharedPreferences `video_auto_index`，默认 true）与 `SettingsScreen`「视频 AI 索引」`Switch`；`VaultViewModel` 收集 `videoIndexManager.indexes` 到 `VaultUiState.videoIndexes`，`refresh()` 首次观察到解锁时调用 `onUnlocked()`，`lock()` 先 `onLocked()` 再 `repository.lock()`，`pickAndEncryptVideos`/`importUcVideos` 导入后 `enqueueAfterImport`。
+- **测试**：新增 `VideoIndexModelsTest`(10)、`VideoIndexerTest`(7)、`VideoIndexManagerTest`(8)、`VideoSearchToolTest`(3) 共 28 项；`FakeVaultService` 增加 `getVideoFrame/videoIndexHint` 注入点并改为 `open`。全部 178 项 JVM 单测通过（原 150 项无回归）；`assembleRelease` 成功，APK 为 versionCode 23 / versionName 1.9.7，权限清单未新增网络权限。

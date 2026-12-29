@@ -86,11 +86,13 @@ fun MediaGalleryScreen(
     onOpen: (Int) -> Unit,
     onDelete: (MediaEntry) -> Unit,
     onScanDuplicates: () -> Unit,
-    onAnalyzeAll: () -> Unit,
+    onAnalyzeAll: (Boolean) -> Unit,
     onOrganize: () -> Unit,
     aiAvailable: Boolean = true
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
+    var pendingReanalyze by remember { mutableStateOf(false) }
+    val allAnalyzed = entries.isNotEmpty() && entries.all { it.aiCaption.isNotBlank() }
 
     Column(Modifier.fillMaxSize()) {
         Card(
@@ -143,8 +145,14 @@ fun MediaGalleryScreen(
                         modifier = Modifier.weight(1f)
                     )
                     AppOutlinedButton(
-                        text = if (aiAvailable) "AI 分析图片" else "AI 分析图片（AI 不可用）",
-                        onClick = onAnalyzeAll,
+                        text = when {
+                            !aiAvailable -> "AI 分析图片（AI 不可用）"
+                            allAnalyzed -> "重新 AI 分析全部"
+                            else -> "AI 分析图片"
+                        },
+                        onClick = {
+                            if (allAnalyzed) pendingReanalyze = true else onAnalyzeAll(false)
+                        },
                         enabled = !busy && entries.isNotEmpty() && aiAvailable,
                         modifier = Modifier.weight(1f)
                     )
@@ -212,6 +220,19 @@ fun MediaGalleryScreen(
             danger = true,
             onConfirm = { pendingDelete = null; onDelete(entry) },
             onDismiss = { pendingDelete = null }
+        )
+    }
+
+    if (pendingReanalyze) {
+        ConfirmDialog(
+            title = "重新 AI 分析全部图片？",
+            message = "将对加密相册里的 ${entries.size} 张图片逐张重新调用本地 AI，覆盖已有的描述、标签与分类；耗时较长，过程中请保持应用在前台。",
+            confirmText = "重新分析",
+            onConfirm = {
+                pendingReanalyze = false
+                onAnalyzeAll(true)
+            },
+            onDismiss = { pendingReanalyze = false }
         )
     }
 }

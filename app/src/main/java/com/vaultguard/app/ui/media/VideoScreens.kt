@@ -40,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +63,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vaultguard.app.core.ai.video.VideoIndexStatus
+import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.storage.AlbumVideo
 import com.vaultguard.app.core.storage.MediaAlbumService
@@ -107,7 +110,13 @@ fun VideoGalleryScreen(
     onPickClick: () -> Unit,
     onOpen: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
-    onImportUc: () -> Unit = {}
+    onImportUc: () -> Unit = {},
+    videoIndexes: Map<String, VideoSegmentIndex> = emptyMap(),
+    onStartIndex: (MediaEntry) -> Unit = {},
+    onPauseIndex: (String) -> Unit = {},
+    onReindex: (MediaEntry) -> Unit = {},
+    onDeleteIndex: (String) -> Unit = {},
+    onApplySuggestions: (String) -> Unit = {}
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -203,7 +212,13 @@ fun VideoGalleryScreen(
                         entry = entry,
                         loadThumbnail = loadThumbnail,
                         onClick = { onOpen(entry) },
-                        onDelete = { pendingDelete = entry }
+                        onDelete = { pendingDelete = entry },
+                        index = videoIndexes[entry.id],
+                        onStartIndex = { onStartIndex(entry) },
+                        onPauseIndex = { onPauseIndex(entry.id) },
+                        onReindex = { onReindex(entry) },
+                        onDeleteIndex = { onDeleteIndex(entry.id) },
+                        onApplySuggestions = { onApplySuggestions(entry.id) }
                     )
                 }
             }
@@ -227,7 +242,13 @@ private fun VideoCard(
     entry: MediaEntry,
     loadThumbnail: suspend (String) -> ImageBitmap?,
     onClick: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    index: VideoSegmentIndex? = null,
+    onStartIndex: () -> Unit = {},
+    onPauseIndex: () -> Unit = {},
+    onReindex: () -> Unit = {},
+    onDeleteIndex: () -> Unit = {},
+    onApplySuggestions: () -> Unit = {}
 ) {
     var bitmap by remember(entry.id) { mutableStateOf<ImageBitmap?>(null) }
     var loaded by remember(entry.id) { mutableStateOf(false) }
@@ -335,7 +356,118 @@ private fun VideoCard(
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
         }
+        VideoIndexStatusRow(
+            index = index,
+            onStart = onStartIndex,
+            onPause = onPauseIndex,
+            onReindex = onReindex,
+            onDeleteIndex = onDeleteIndex,
+            onApplySuggestions = onApplySuggestions
+        )
     }
+}
+
+/** 视频卡片上的 AI 索引进度与操作：建索引 / 暂停 / 继续 / 重建 / 删除 / 应用建议标签 */
+@Composable
+private fun VideoIndexStatusRow(
+    index: VideoSegmentIndex?,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onReindex: () -> Unit,
+    onDeleteIndex: () -> Unit,
+    onApplySuggestions: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (index == null) {
+            Text(
+                text = "AI 索引：未建立",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            VideoIndexAction("建索引", onStart)
+        } else {
+            val total = index.totalFrames.coerceAtLeast(0)
+            val done = index.processedFrames.coerceIn(0, maxOf(total, 0))
+            val statusText = when (index.status) {
+                VideoIndexStatus.QUEUED -> "AI 索引：排队中（已处理 $done/$total 帧）"
+                VideoIndexStatus.RUNNING -> "AI 索引：索引中（已处理 $done/$total 帧）"
+                VideoIndexStatus.PAUSED -> "AI 索引：已暂停（已处理 $done/$total 帧）"
+                VideoIndexStatus.COMPLETED -> "AI 索引：已完成（$done/$total 帧）"
+                VideoIndexStatus.FAILED -> "AI 索引：识别失败（$done/$total 帧）"
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (index.status == VideoIndexStatus.RUNNING || index.status == VideoIndexStatus.QUEUED) {
+                if (total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (done.toFloat() / total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+            }
+            if (index.error.isNotBlank() && index.status == VideoIndexStatus.FAILED) {
+                Text(
+                    text = index.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                when (index.status) {
+                    VideoIndexStatus.QUEUED, VideoIndexStatus.RUNNING -> {
+                        VideoIndexAction("暂停", onPause)
+                        VideoIndexAction("删除索引", onDeleteIndex, danger = true)
+                    }
+                    VideoIndexStatus.PAUSED -> {
+                        VideoIndexAction("继续", onStart)
+                        VideoIndexAction("重建", onReindex)
+                        VideoIndexAction("删除索引", onDeleteIndex, danger = true)
+                    }
+                    VideoIndexStatus.COMPLETED -> {
+                        if (index.videoTagSuggestions.isNotEmpty()) {
+                            VideoIndexAction("应用建议标签", onApplySuggestions)
+                        }
+                        VideoIndexAction("重建", onReindex)
+                        VideoIndexAction("删除索引", onDeleteIndex, danger = true)
+                    }
+                    VideoIndexStatus.FAILED -> {
+                        VideoIndexAction("重试", onReindex)
+                        VideoIndexAction("删除索引", onDeleteIndex, danger = true)
+                    }
+                }
+            }
+            if (index.videoTagSuggestions.isNotEmpty()) {
+                Text(
+                    text = "建议标签：${index.videoTagSuggestions.joinToString("、")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoIndexAction(text: String, onClick: () -> Unit, danger: Boolean = false) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 3.dp)
+    )
 }
 
 /**

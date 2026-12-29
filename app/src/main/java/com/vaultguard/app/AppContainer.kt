@@ -13,13 +13,19 @@ import com.vaultguard.app.core.ai.tools.RepositoryVaultService
 import com.vaultguard.app.core.ai.tools.ToolExecutor
 import com.vaultguard.app.core.ai.tools.ToolRegistry
 import com.vaultguard.app.core.ai.tools.VaultService
+import com.vaultguard.app.core.ai.video.VideoIndexManager
+import com.vaultguard.app.core.ai.video.VideoSegmentAnalyzer
 import com.vaultguard.app.core.crypto.LegacyKeyCleanup
 import com.vaultguard.app.core.crypto.VaultCryptoService
 import com.vaultguard.app.core.storage.EncryptedMediaStore
 import com.vaultguard.app.core.storage.ExportImportService
+import com.vaultguard.app.core.storage.RepositoryVideoIndexStore
 import com.vaultguard.app.core.storage.SettingsStore
 import com.vaultguard.app.core.storage.VaultRepository
 import com.vaultguard.app.core.storage.VaultStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /** 手动依赖注入容器：后续新增功能模块或同步适配器时，只需在此注册 */
 class AppContainer(context: Context) {
@@ -58,4 +64,21 @@ class AppContainer(context: Context) {
         budgetProvider = { aiRuntime.budget }
     )
     val chatEngine: ChatEngine = ChatEngine(actionPlanner, toolExecutor)
+
+    /** 视频 AI 索引后台任务（独立后台协程作用域，串行处理，不阻塞播放与 UI） */
+    private val videoIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val videoIndexManager: VideoIndexManager = VideoIndexManager(
+        service = vaultService,
+        store = RepositoryVideoIndexStore(repository),
+        analyzer = VideoSegmentAnalyzer { jpeg, instruction, maxTokens ->
+            localLlm.describeImage(jpeg, instruction, maxTokens)
+        },
+        modelVersion = { localLlm.modelKey() },
+        scope = videoIndexScope,
+        autoIndexEnabled = { settings.videoAutoIndex },
+        tierProvider = { aiRuntime.budget.tier },
+        applyVideoTags = { videoId, tags ->
+            repository.updateMediaTags(listOf(videoId), tags, emptyList())
+        }
+    )
 }

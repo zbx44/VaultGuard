@@ -14,9 +14,15 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_CLIPBOARD, 30)
         set(value) = prefs.edit().putInt(KEY_CLIPBOARD, value).apply()
 
+    /** 导入视频后是否自动排队建立视频 AI 索引（低端/不可用档位不会自动索引，始终可手动建索引） */
+    var videoAutoIndex: Boolean
+        get() = prefs.getBoolean(KEY_VIDEO_AUTO_INDEX, true)
+        set(value) = prefs.edit().putBoolean(KEY_VIDEO_AUTO_INDEX, value).apply()
+
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_seconds"
         private const val KEY_CLIPBOARD = "clipboard_clear_seconds"
+        private const val KEY_VIDEO_AUTO_INDEX = "video_auto_index"
         val AUTO_LOCK_OPTIONS = listOf(0, 30, 60, 300, 900)
         val CLIPBOARD_OPTIONS = listOf(15, 30, 60, 0)
     }

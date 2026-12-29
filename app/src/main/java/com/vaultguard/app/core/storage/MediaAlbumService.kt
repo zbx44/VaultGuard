@@ -539,6 +539,53 @@ object MediaAlbumService {
                 retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
             }.getOrNull()
 
+    /**
+     * 从 SYV1 分块加密的视频密文中按时间点取帧（AI 视频索引专用）：
+     * - 仍通过 EncryptedVideoDataSource 把解密数据源交给系统解码器，不传文件路径、不写明文临时文件；
+     * - 优先取目标时间点的同步帧（OPTION_CLOSEST_SYNC），失败再退到精确帧（OPTION_CLOSEST）
+     *   与上一个同步帧（OPTION_PREVIOUS_SYNC）；tMs=0 时最后回退首帧提取逻辑；
+     * - 返回缩放到长边 ≤ maxEdge 的 Bitmap，失败返回 null。
+     */
+    fun extractEncryptedVideoFrameAt(
+        file: File,
+        vmk: ByteArray,
+        id: String,
+        tMs: Long,
+        maxEdge: Int = 768
+    ): Bitmap? {
+        val targetUs = tMs.coerceAtLeast(0L) * 1000L
+        var source: EncryptedVideoDataSource? = null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val opened = EncryptedVideoDataSource(file, id, vmk)
+            source = opened
+            retriever.setDataSource(opened)
+            val frame = runCatching {
+                retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }.getOrNull()
+                ?: runCatching {
+                    retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                }.getOrNull()
+                ?: runCatching {
+                    retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
+                }.getOrNull()
+                ?: (if (targetUs == 0L) extractFirstFrame(retriever) else null)
+                ?: return null
+            scaleFrame(frame, maxEdge)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { source?.close() }
+        }
+    }
+
+    /** 把内存 Bitmap 压缩为 JPEG 字节（不落地、不写文件） */
+    fun encodeJpeg(bitmap: Bitmap, quality: Int = 82): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        return if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) out.toByteArray() else null
+    }
+
     private fun scaleFrame(frame: Bitmap, maxEdge: Int): Bitmap {
         val longest = maxOf(frame.width, frame.height)
         if (longest <= maxEdge || longest == 0) return frame

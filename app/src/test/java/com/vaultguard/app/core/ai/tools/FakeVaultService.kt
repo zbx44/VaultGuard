@@ -3,7 +3,7 @@ package com.vaultguard.app.core.ai.tools
 import com.vaultguard.app.core.model.ItemType
 
 /** 测试用内存 VaultService：不依赖 Android / 真实存储，记录调用并支持基本筛选 */
-class FakeVaultService : VaultService {
+open class FakeVaultService : VaultService {
     val accounts = mutableListOf<AccountCard>()
     val media = mutableListOf<MediaSummary>()
 
@@ -12,6 +12,19 @@ class FakeVaultService : VaultService {
     val updateTagsCalls = mutableListOf<Triple<List<String>, List<String>, List<String>>>()
     val trashCalls = mutableListOf<List<String>>()
     val albumCalls = mutableListOf<Pair<List<String>, String>>()
+
+    /** 安全取帧的 fake 实现：测试可注入返回的帧（默认无帧） */
+    var videoFrameProvider: (videoId: String, tMs: Long, maxEdge: Int) -> VideoFrame? =
+        { _, _, _ -> null }
+    val videoFrameCalls = mutableListOf<Pair<String, Long>>()
+    var indexHint: String = ""
+
+    override suspend fun getVideoFrame(videoId: String, tMs: Long, maxEdge: Int): VideoFrame? {
+        videoFrameCalls.add(videoId to tMs)
+        return videoFrameProvider(videoId, tMs, maxEdge)
+    }
+
+    override suspend fun videoIndexHint(): String = indexHint
 
     override suspend fun searchAccounts(query: AccountQuery): List<AccountSummary> {
         accountQueries.add(query)

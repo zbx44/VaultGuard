@@ -28,6 +28,7 @@ import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.tools.AuditEntry
+import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.uc.UcBatchText
@@ -87,7 +88,11 @@ data class VaultUiState(
     val aiProfile: AiSelfCheckProfile? = null,
     /** 正在执行本地 AI 性能自检 */
     val aiChecking: Boolean = false,
-    val aiCheckProgress: String? = null
+    val aiCheckProgress: String? = null,
+    /** 视频 AI 索引状态（videoId → 加密索引的内存视图，锁定时清空） */
+    val videoIndexes: Map<String, VideoSegmentIndex> = emptyMap(),
+    /** 设置开关：导入视频后自动排队建立视频 AI 索引 */
+    val videoAutoIndex: Boolean = true
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,6 +104,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         get() = container.localLlm
     private val aiRuntime: AiBudgetState
         get() = container.aiRuntime
+    private val videoIndexManager get() = container.videoIndexManager
 
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -117,9 +123,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** 最近一次启动系统选择器/相机等外部界面的时间（用于豁免该次返回时的自动锁定） */
     private var externalLaunchElapsedRealtime: Long = 0L
     private val thumbnailCache = mutableMapOf<String, ImageBitmap>()
+    /** 本次进程是否已处理过解锁后的索引续跑（避免每次 refresh 重复触发） */
+    private var wasUnlockedInProcess = false
 
     init {
         refresh()
+        viewModelScope.launch {
+            container.videoIndexManager.indexes.collect { map ->
+                _uiState.update { it.copy(videoIndexes = map) }
+            }
+        }
     }
 
     fun refresh() {
@@ -149,8 +162,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = llmStatus,
+                    videoAutoIndex = repository.settings.videoAutoIndex,
                     aiProfile = if (checking) it.aiProfile else validProfile
                 )
+            }
+            if (unlocked && !wasUnlockedInProcess) {
+                wasUnlockedInProcess = true
+                // 解锁后恢复未完成的视频索引任务（从断点继续，不重复已完成帧）
+                container.videoIndexManager.onUnlocked()
             }
             maybeAutoCheckAi(unlocked, validProfile)
         }
@@ -382,7 +401,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 ImportResult.Success -> {
                     aiRuntime.reset()
                     lastAutoCheckKey = null
-                    _uiState.update { it.copy(aiProfile = null) }
+                    videoIndexManager.clearMemory()
+                    videoIndexManager.refreshFromStore()
+                    _uiState.update { it.copy(aiProfile = null, videoIndexes = emptyMap()) }
                     showToast("导入成功，已用主密码验证")
                     refresh()
                     onDone(true)
@@ -581,6 +602,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { showToast("已清空回收站（永久删除 $it 个媒体）") }
                 .onFailure { showToast("清空失败：${it.message ?: "未知错误"}") }
             clearImageCache()
+            videoIndexManager.refreshFromStore()
             refresh()
         }
     }
@@ -775,25 +797,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 批量分析加密相册中尚未分析的图片（逐张串行，失败继续下一张） */
-    fun analyzeGalleryImages() {
+    /**
+     * 批量分析加密相册图片（逐张串行，失败继续下一张）：
+     * - forceReanalyze = false：只分析还没有 AI 描述/标签的图片；
+     * - forceReanalyze = true：对全部图片重新识别并覆盖已有 AI 描述、标签与分类（用户确认后调用）。
+     */
+    fun analyzeGalleryImages(forceReanalyze: Boolean = false) {
         if (_uiState.value.busy) return
         aiUnavailableMessage()?.let { showToast(it); return }
         viewModelScope.launch {
-            val targets = repository.mediaEntries().filter { it.aiCaption.isBlank() }
+            val all = repository.mediaEntries()
+            val targets = if (forceReanalyze) all else all.filter { it.aiCaption.isBlank() }
             if (targets.isEmpty()) {
-                showToast("相册图片都已完成 AI 分析")
+                showToast(
+                    if (forceReanalyze) "加密相册里还没有图片"
+                    else "相册图片都已完成 AI 分析，可确认后重新分析全部图片"
+                )
                 return@launch
             }
             if (!localLlm.status().installed) {
                 showToast("请先在「设置 → 本地 AI 模型」导入模型文件")
                 return@launch
             }
-            _uiState.update { it.copy(busy = true, progressText = "正在加载本地模型…") }
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    progressText = if (forceReanalyze) "正在重新分析相册图片…" else "正在加载本地模型…"
+                )
+            }
             var done = 0
             var failed = 0
             for ((index, entry) in targets.withIndex()) {
-                _uiState.update { it.copy(progressText = "正在分析图片 ${index + 1}/${targets.size}…") }
+                _uiState.update {
+                    it.copy(
+                        progressText = (if (forceReanalyze) "正在重新分析图片 " else "正在分析图片 ") +
+                            "${index + 1}/${targets.size}…"
+                    )
+                }
                 val ok = runCatching {
                     val bytes = repository.readMediaBytes(entry.id) ?: error("读取失败")
                     val raw = try {
@@ -809,8 +849,70 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update { it.copy(busy = false, progressText = null) }
             refresh()
-            showToast("AI 分析完成：成功 $done 张" + if (failed > 0) "，失败 $failed 张" else "")
+            val prefix = if (forceReanalyze) "重新 AI 分析完成" else "AI 分析完成"
+            showToast("$prefix：成功 $done 张" + if (failed > 0) "，失败 $failed 张" else "")
         }
+    }
+
+    // ---------------- 视频 AI 索引 ----------------
+
+    /** 设置：导入视频后是否自动排队建视频索引（低端/不可用档位不自动索引，仍可手动建索引） */
+    fun setVideoAutoIndex(enabled: Boolean) {
+        repository.settings.videoAutoIndex = enabled
+        refresh()
+    }
+
+    /** 手动建索引 / 继续未完成索引（低端档位也允许） */
+    fun startVideoIndex(entry: MediaEntry) {
+        if (!_uiState.value.unlocked) return
+        if (!localLlm.status().installed) {
+            showToast("请先在「设置 → 本地 AI 模型」导入模型文件")
+            return
+        }
+        videoIndexManager.start(entry.id, entry.durationMs)
+        showToast("已开始建立视频索引，可继续播放或返回首页")
+    }
+
+    fun pauseVideoIndex(videoId: String) {
+        videoIndexManager.pause(videoId)
+        showToast("已暂停视频索引，进度已保存")
+    }
+
+    /** 重新索引：丢弃旧片段从 0s 重建 */
+    fun reindexVideo(entry: MediaEntry) {
+        if (!_uiState.value.unlocked) return
+        if (!localLlm.status().installed) {
+            showToast("请先在「设置 → 本地 AI 模型」导入模型文件")
+            return
+        }
+        videoIndexManager.reindex(entry.id, entry.durationMs)
+        showToast("已开始重新建立视频索引")
+    }
+
+    /** 删除视频索引（可重新建索引） */
+    fun deleteVideoIndex(videoId: String) {
+        videoIndexManager.deleteIndex(videoId)
+        showToast("已删除视频索引，可随时重新建立")
+    }
+
+    /** 把聚合出的视频级标签建议写入视频正式标签（用户手动确认触发） */
+    fun applyVideoTagSuggestions(videoId: String) {
+        viewModelScope.launch {
+            val changed = runCatching { videoIndexManager.applySuggestions(videoId) }.getOrDefault(0)
+            if (changed > 0) {
+                showToast("已将建议标签写入视频标签")
+                refresh()
+            } else {
+                showToast("没有可应用的标签建议")
+            }
+        }
+    }
+
+    /** 导入视频后对新增视频自动排队索引（开关与 AI 档位由管理器判断） */
+    private suspend fun enqueueNewVideos(beforeIds: Set<String>) {
+        val added = runCatching { repository.videoEntries() }.getOrDefault(emptyList())
+            .filter { it.id !in beforeIds }
+        added.forEach { entry -> videoIndexManager.enqueueAfterImport(entry.id, entry.durationMs) }
     }
 
     // ---------------- 加密视频 ----------------
@@ -837,6 +939,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy) return
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, progressText = "正在准备加密视频…") }
+            val beforeIds = runCatching { repository.videoEntries().map { it.id }.toSet() }
+                .getOrDefault(emptySet())
             val outcome = runCatching {
                 repository.addVideosFromUris(context, uris) { index, total, name ->
                     _uiState.update {
@@ -874,6 +978,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 if (safDeleted > 0) append("，已删除 $safDeleted 个原文件")
             }
             showToast("已加密 ${result.added} 个视频$failedText")
+            runCatching { enqueueNewVideos(beforeIds) }
             if (result.mediaStoreUris.isNotEmpty()) {
                 requestVideoDeletion(context, result.mediaStoreUris, onDeleteRequest)
             } else if (remainingOther.isNotEmpty()) {
@@ -905,6 +1010,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteVideo(id: String, onDone: () -> Unit) {
         viewModelScope.launch {
+            // 移入回收站时暂停仍在进行的视频索引（索引文件保留，恢复后仍可检索或重建）
+            runCatching { videoIndexManager.pause(id) }
             runCatching { repository.trashMedia(listOf(id)) }
                 .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
             thumbnailCache.remove(id)
@@ -937,6 +1044,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val failures = ArrayList<UcImportFailure>()
             var cancelled = false
             val keyCopy = keyBytes?.copyOf()
+            val beforeIds = runCatching { repository.videoEntries().map { it.id }.toSet() }
+                .getOrDefault(emptySet())
             try {
                 _uiState.update { it.copy(ucProgress = "准备导入…", ucError = null) }
                 for ((index, request) in requests.withIndex()) {
@@ -968,6 +1077,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val result = UcImportBatchResult(total, successIds, succeededIndexes, failures, cancelled)
+            if (!cancelled && successIds.isNotEmpty()) {
+                // 导入完成后按设置与 AI 档位自动排队视频索引（低端档位不自动，可手动建索引）
+                runCatching { enqueueNewVideos(beforeIds) }
+            }
             if (cancelled) {
                 _uiState.update { it.copy(ucError = null) }
                 showToast(UcBatchText.cancelToast(successIds.size))
@@ -1086,6 +1199,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lock() {
         externalLaunchElapsedRealtime = 0L
+        wasUnlockedInProcess = false
+        // 先暂停视频索引并保存进度，再锁定仓储清空内存索引
+        runCatching { videoIndexManager.onLocked() }
         aiCheckJob?.cancel()
         aiCheckJob = null
         lastAutoCheckKey = null
@@ -1102,7 +1218,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 auditEntries = emptyList(),
                 aiProfile = null,
                 aiChecking = false,
-                aiCheckProgress = null
+                aiCheckProgress = null,
+                videoIndexes = emptyMap()
             )
         }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载

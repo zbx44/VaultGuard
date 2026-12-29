@@ -8,6 +8,9 @@ import com.vaultguard.app.core.ai.chat.ChatHistoryFile
 import com.vaultguard.app.core.ai.chat.StoredChatMessage
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.ai.tools.AuditFile
+import com.vaultguard.app.core.ai.tools.VideoFrame
+import com.vaultguard.app.core.ai.video.VideoIndexCipher
+import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.crypto.AesGcmCipher
 import com.vaultguard.app.core.crypto.CryptoConstants
 import com.vaultguard.app.core.crypto.MediaCrypto
@@ -389,6 +392,7 @@ class VaultRepository(
         if (targets.isEmpty()) return 0
         saveMediaIndex(entries.filterNot { it.isTrashed && !it.isNoteImage })
         targets.forEach { mediaStore.delete(it.id) }
+        targets.filter { it.isVideo }.forEach { deleteVideoIndexFile(it.id) }
         return targets.size
     }
 
@@ -753,11 +757,127 @@ class VaultRepository(
 
     suspend fun deleteMedia(id: String) {
         val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries.toMutableList()
+        val removed = entries.filter { it.id == id }
         if (entries.removeAll { it.id == id }) {
             mediaStore.delete(id)
+            // 永久删除视频时一并清理片段索引缓存文件（回收站期间保留，恢复后仍可搜索）
+            removed.filter { it.isVideo }.forEach { deleteVideoIndexFile(it.id) }
             saveMediaIndex(entries)
         }
     }
+
+    // ---------------- 视频 AI 片段索引（加密缓存 vault/index/video_segments/<videoId>.enc.json） ----------------
+
+    private val videoIndexCache = ConcurrentHashMap<String, VideoSegmentIndex>()
+
+    private val videoIndexDir: File get() = File(store.rootDir, "index/video_segments")
+
+    private fun videoIndexFile(videoId: String): File {
+        val safe = videoId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "_" }
+        return File(videoIndexDir, "$safe.enc.json")
+    }
+
+    private fun readVideoIndexFile(vmk: ByteArray, videoId: String): VideoSegmentIndex? {
+        val file = videoIndexFile(videoId)
+        if (!file.exists()) return null
+        return runCatching { VideoIndexCipher.open(vmk, videoId, file.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    /** 原子写入加密索引：先写同目录 .tmp、fsync，再替换目标文件 */
+    private fun writeVideoIndexFile(vmk: ByteArray, index: VideoSegmentIndex) {
+        val text = VideoIndexCipher.seal(vmk, index)
+        val target = videoIndexFile(index.videoId)
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    private fun deleteVideoIndexFile(videoId: String) {
+        videoIndexCache.remove(videoId)
+        runCatching { videoIndexFile(videoId).delete() }
+    }
+
+    /** 读取视频片段索引（内存缓存仅本次解锁期间有效，锁定后清空） */
+    suspend fun readVideoSegmentIndex(videoId: String): VideoSegmentIndex? = withContext(Dispatchers.IO) {
+        videoIndexCache[videoId]?.let { return@withContext it }
+        val vmk = runCatching { requireSession().masterKey }.getOrNull() ?: return@withContext null
+        val loaded = readVideoIndexFile(vmk, videoId)
+        if (loaded != null && loaded.videoId == videoId) {
+            videoIndexCache[videoId] = loaded
+            loaded
+        } else null
+    }
+
+    suspend fun saveVideoSegmentIndex(index: VideoSegmentIndex) = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        writeVideoIndexFile(vmk, index)
+        videoIndexCache[index.videoId] = index
+    }
+
+    suspend fun deleteVideoSegmentIndex(videoId: String) = withContext(Dispatchers.IO) {
+        deleteVideoIndexFile(videoId)
+    }
+
+    /** 列出当前保险箱内全部视频片段索引（文件名即 videoId，AAD 与内容中的 videoId 绑定校验） */
+    suspend fun listVideoIndexes(): List<VideoSegmentIndex> = withContext(Dispatchers.IO) {
+        val vmk = runCatching { requireSession().masterKey }.getOrNull() ?: return@withContext emptyList()
+        videoIndexDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".enc.json") }
+            .orEmpty()
+            .mapNotNull { file ->
+                val id = file.name.removeSuffix(".enc.json")
+                videoIndexCache[id] ?: readVideoIndexFile(vmk, id)
+                    ?.takeIf { it.videoId == id }
+                    ?.also { videoIndexCache[id] = it }
+            }
+    }
+
+    /**
+     * 安全取帧（供 VaultService.getVideoFrame 调用）：
+     * 只对非回收站视频、时间点在时长范围内的请求取帧；从 SYV1 密文内存解密并解码，压缩为 JPEG；
+     * 不写明文临时文件，任何失败返回 null（不抛异常）。
+     */
+    suspend fun readVideoFrame(videoId: String, tMs: Long, maxEdge: Int = 768): VideoFrame? =
+        withContext(Dispatchers.IO) {
+            if (tMs < 0L) return@withContext null
+            val active = runCatching { requireSession() }.getOrNull() ?: return@withContext null
+            val entry = runCatching {
+                readMediaIndex(currentFile(), active.masterKey).entries.firstOrNull { it.id == videoId }
+            }.getOrNull() ?: return@withContext null
+            if (!entry.isVideo || entry.isTrashed) return@withContext null
+            if (entry.durationMs > 0L && tMs >= entry.durationMs) return@withContext null
+            val file = mediaStore.fileFor(videoId)
+            if (!file.exists()) return@withContext null
+            val bitmap = runCatching {
+                MediaAlbumService.extractEncryptedVideoFrameAt(file, active.masterKey, videoId, tMs, maxEdge)
+            }.getOrNull() ?: return@withContext null
+            try {
+                val jpeg = runCatching { MediaAlbumService.encodeJpeg(bitmap, 82) }.getOrNull()
+                    ?: return@withContext null
+                VideoFrame(
+                    videoId = videoId,
+                    tMs = tMs,
+                    jpegBytes = jpeg,
+                    width = bitmap.width,
+                    height = bitmap.height
+                )
+            } finally {
+                runCatching { bitmap.recycle() }
+            }
+        }
 
     // ---------------- 审计（VMK 加密的独立文件 vault/audit.enc.json） ----------------
 
@@ -1151,6 +1271,9 @@ class VaultRepository(
             runCatching { auditFile.delete() }
             runCatching { chatFile.delete() }
             runCatching { aiProfileFile.delete() }
+            // 导入备份后旧视频索引不再对应新媒体，统一清理（可按需重建）
+            videoIndexCache.clear()
+            runCatching { File(store.rootDir, "index").deleteRecursively() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {
@@ -1184,6 +1307,8 @@ class VaultRepository(
         cachedFile = null
         indexCache = null
         thumbBackfillFailed.clear()
+        // 锁定时清空内存中的视频片段索引（磁盘密文保留，下次解锁重新解密）
+        videoIndexCache.clear()
     }
 
     companion object {

@@ -78,7 +78,9 @@ fun VideoPlayerScreen(
     onBack: () -> Unit,
     onAddToAlbum: () -> Unit,
     onTrash: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    /** 起始播放位置（毫秒）：从视频搜索结果/详情命中时间点跳转时 seek 到对应位置 */
+    startPositionMs: Long = 0L
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -89,10 +91,16 @@ fun VideoPlayerScreen(
             val source = ProgressiveMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(MediaItem.fromUri("siyu-video://${entry.id}"))
             setMediaSource(source)
+            if (startPositionMs > 0L) seekTo(startPositionMs.coerceAtLeast(0L))
             setPlaybackSpeed(playbackSpeed)
             prepare()
             playWhenReady = true
         }
+    }
+
+    // 同一视频切换到命中时间点时 seek 到目标位置
+    LaunchedEffect(entry.id, startPositionMs) {
+        if (startPositionMs > 0L) exoPlayer.seekTo(startPositionMs.coerceAtLeast(0L))
     }
 
     // 倍速只影响播放速率（音调保持不变）；切换条目时重置回 1×

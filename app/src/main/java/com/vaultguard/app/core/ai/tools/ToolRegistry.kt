@@ -363,10 +363,16 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 limit = args.limit ?: 20
             )
             val items = service.searchMedia(query)
+            val indexHint = if (query.mediaType != "photo" && items.isNotEmpty()) {
+                runCatching { service.videoIndexHint() }.getOrDefault("")
+            } else {
+                ""
+            }
             val modelView = buildJsonObject {
                 put("tool", TOOL_SEARCH_MEDIA)
                 put("count", items.size)
                 put("mediaType", query.mediaType)
+                if (indexHint.isNotBlank()) put("indexHint", indexHint)
                 putJsonArray("items") {
                     items.forEach { item ->
                         addJsonObject {
@@ -379,6 +385,23 @@ class ToolRegistry(specs: List<ToolSpec>) {
                             put("album", item.album)
                             putJsonArray("tags") { item.tags.forEach { add(it) } }
                             if (item.aiCaption.isNotBlank()) put("caption", item.aiCaption.take(60))
+                            if (item.isVideo) {
+                                item.videoIndexStatus?.let { put("indexStatus", it.name) }
+                                put("indexProcessed", item.videoIndexProcessed)
+                                put("indexTotal", item.videoIndexTotal)
+                                if (item.matchedSegments.isNotEmpty()) {
+                                    putJsonArray("matchedSegments") {
+                                        item.matchedSegments.forEach { hit ->
+                                            addJsonObject {
+                                                put("tMs", hit.tMs)
+                                                put("timeSec", hit.tMs / 1000L)
+                                                put("desc", hit.desc)
+                                                putJsonArray("tags") { hit.tags.forEach { add(it) } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -388,13 +411,14 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 "video" -> "视频"
                 else -> "图片或视频"
             }
+            val hintSuffix = if (indexHint.isNotBlank()) "（$indexHint）" else ""
             return ToolExecution(
                 modelView = modelView,
                 card = ResultCardData.Media(items, query),
                 text = if (items.isEmpty()) {
-                    "没有找到匹配的$label。可以换个关键词或时间范围，或到「加密相册/加密视频」手动查看。"
+                    "没有找到匹配的$label。可以换个关键词或时间范围，或到「加密相册/加密视频」手动查看。$hintSuffix"
                 } else {
-                    "找到 ${items.size} 个匹配的$label，见下方卡片。"
+                    "找到 ${items.size} 个匹配的$label，见下方卡片。$hintSuffix"
                 }
             )
         }

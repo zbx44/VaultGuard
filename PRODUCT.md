@@ -1,9 +1,9 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.9.6（versionCode 22）
+> 当前版本：v1.9.7（versionCode 23）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
-> 最后更新：2026-12-29。
+> 最后更新：2026-12-30。
 
 ---
 
@@ -139,6 +139,17 @@
 - **提示词与输出精简**：`ActionPrompts` 改为精简说明 + 4 个短示例（HIGH/MEDIUM/LOW 分别带 4/2/1 个），模型默认只输出一行 `工具|参数=值`（约 8~15 token）；`ActionPlanParser` 新增紧凑指令解析（兼容 `输出：` 前缀、全角竖线、空白、句号、逗号分隔列表、跳过示例/解释行），仍保留原 JSON 解析并允许省略 `confidence`（默认 0.9）。
 - **预算收紧**：`AiBudget` 的 `maxTokens` 降为 HIGH 96 / MEDIUM 80 / LOW 64，few-shot 数改为 4 / 2 / 1；超时与重试策略不变。
 - **等待提示**：`ChatScreen` 的思考气泡每秒刷新「已用 N 秒」，3 秒后追加说明（文字请求提示首次使用先加载模型、密码/账号查询无需等待；图片请求提示识别需要几秒）。
+
+### 2.13 相册图片重新 AI 分析 + 视频 AI 索引与片段检索（v1.9.7）
+
+- **相册图片再次分析**：`VaultViewModel.analyzeGalleryImages(forceReanalyze)` 新增强制重跑参数；加密相册页当所有图片都已有 AI 描述时，按钮变为「重新 AI 分析全部」，点击先弹确认框（说明会逐张重新调用本地 AI 并覆盖已有描述/标签/分类），确认后覆盖写入 `aiCaption/aiTags/aiCategory/aiModel/aiAnalyzedAt`。
+- **视频抽帧策略**：`VideoIndexTimeline.frameTimes(durationMs, 60000)` 生成 t=0s、60s、120s… 直到小于视频时长；首帧必须抽，恰好等于或超过时长的点不抽；时长不足 60 秒只抽 0s；72 分钟视频共 72 帧（0…4260s）。不做场景变化补帧、不做全片摘要/音频理解/多帧联合推理。
+- **安全取帧**：`VaultService.getVideoFrame(videoId, tMs, maxEdge=768)` → `RepositoryVaultService` → `VaultRepository.readVideoFrame` → `MediaAlbumService.extractEncryptedVideoFrameAt`：只允许非回收站、时间点在时长内的视频；通过 `EncryptedVideoDataSource`（SYV1 `VideoCrypto.Reader` 按需分块解密）交给 `MediaMetadataRetriever` 解码，优先 `OPTION_CLOSEST_SYNC`，回退 `OPTION_CLOSEST` / `OPTION_PREVIOUS_SYNC`，缩放到长边 ≤768，内存压缩 JPEG；失败返回 null 不抛异常、不崩溃；AI/索引器只拿 `VideoFrame`，不接触文件路径、密钥或加密参数。
+- **逐帧识别与容错**：`VideoIndexer` 串行处理每帧（取帧 → 单帧 JPEG + `VideoSegmentPrompts.INSTRUCTION` 调模型，`maxTokens=96` → `VideoSegmentParser.parse`）；每帧独立一次模型调用，不把多帧塞进同一 prompt；提示词要求只输出 `{"desc":"不超过30字","tags":["2-4个中文标签"]}`、不要 Markdown 和解释；解析器容忍代码块/前后文字/退化为逗号标签，截断 desc 30 字、tags 最多 4 个各 12 字；取帧失败、模型异常或解析失败均重试 1 次，仍失败记入 `skippedTimes` 并继续下一帧；每帧识别完立即将帧字节清零。全部帧失败时状态 `FAILED` 并保留元数据与索引文件，可重试或重建。
+- **加密索引缓存**：`vault/index/video_segments/<videoId>.enc.json`，用 `VideoIndexCipher`（`AesGcmCipher` + VMK + `AAD_VIDEO_INDEX` 绑定 videoId）加密为 `SealedBlob` JSON，原子写入（同目录 `.tmp` + fsync + rename）；结构含 `videoId/durationMs/frameIntervalMs=60000/status/processedUntilMs/segments[{tMs,desc,tags,modelVersion,promptVersion}]/skippedTimes/videoTagSuggestions/modelVersion/promptVersion/pausedByUser/updatedAt/error`；每帧后落盘，支持断点续跑、暂停/继续、重新索引（restart 丢弃旧索引）、删除重建；模型或提示词版本变化由 `isStale` 判定并自动从 0s 重建；锁定时清空内存缓存，删除视频（永久删除/清空回收站/导入备份）时清理索引，回收站期间保留索引。
+- **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
+- **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
+- **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
 
 ### 2.6 明确不做 / 已取消的范围
 
