@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.4（versionCode 20）
+> 版本基线：v1.9.5（versionCode 21）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-29。
 
@@ -846,9 +846,15 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 
 ### 14.5 图片新增条目识别修复（v1.9.4）
 
-- **触发的问题**：聊天/拍照“加到个人信息”对同一张密码详情页截图，分类阶段（`CLASSIFY_INSTRUCTION`）偶尔输出“其他备注”，于是按 `NOTE_INSTRUCTION` 只提取出 `标题/备注 = wenz1260`，生成的条目退化为自定义备注；而编辑页「AI 识别」多数时候分类为“账号密码”，能得到用户名、密码、网址。两条路径共用 `ItemExtractor`，差异只来自分类结果不稳定。
+- **触发的问题**：聊天/拍照“加到个人信息”对同一张密码详情页截图，分类阶段（`CLASSIFY_INSTRUCTION`）偶尔输出“其他备注”，于是按 `NOTE_INSTRUCTION` 只提取出 `标题/备注 = DemoPass123`，生成的条目退化为自定义备注；而编辑页「AI 识别」多数时候分类为“账号密码”，能得到用户名、密码、网址。两条路径共用 `ItemExtractor`，差异只来自分类结果不稳定。
 - **分类提示词**：`ItemExtractionPrompts.CLASSIFY_INSTRUCTION` 增加规则——出现用户名/账号/密码/网站/邮箱/手机号/登录字段、顶部网站域名、或账号详情/密码卡片界面 → 账号密码；仅纯文字便签（WiFi/地址/门禁）→ 其他备注。
 - **备注误分类兜底（`ItemExtractor.extract`）**：当分类结果为 `CUSTOM` 且 `ItemExtraction.noteMayBeAccountCard()` 为真（备注 ≤24 字、标题等于备注、或备注含账号/密码/网站线索）时，用 `safeExtractWith(PASSWORD)` 再识别一次；若 `ItemExtraction.looksLikeAccount()` 为真（`ItemExtractionParser.looksLikeSite(url)` 且账号或密码非空，或邮箱/手机号 + 密码）则改判为 `PASSWORD` 并采用新结果，否则保留备注结果。重读失败/超时静默降级（`safeCall`）。纯 IP（192.168.1.1）不算网站地址，避免 WiFi 便签被误判。
-- **标题与解析**：`GENERIC_TITLES` 增补「密码保险箱界面 / 登录界面 / 账号详情 / ××页面 / ××截图」等界面描述词，并在 `sanitizeTitle` 中丢弃长度 ≤16 且以「界面 / 页面 / 截图 / 页」结尾的标题，回退到 `titleFromUrl`（www.3chuang.net → 3chuang）；`PASSWORD_INSTRUCTION` 新增账号详情页示例并强调标题写域名主体、账号/密码/网址逐字符照抄（区分 z/c、0/o、1/l）。
+- **标题与解析**：`GENERIC_TITLES` 增补「密码保险箱界面 / 登录界面 / 账号详情 / ××页面 / ××截图」等界面描述词，并在 `sanitizeTitle` 中丢弃长度 ≤16 且以「界面 / 页面 / 截图 / 页」结尾的标题，回退到 `titleFromUrl`（www.example.net → example）；`PASSWORD_INSTRUCTION` 新增账号详情页示例并强调标题写域名主体、账号/密码/网址逐字符照抄（区分 z/c、0/o、1/l）。
 - **新增解析辅助**：`ItemExtractionParser.looksLikeSite / looksLikeEmail / looksLikeMobile`（供账号特征判断复用）。
 - **测试**：`ItemExtractorTest` 新增「误判为其他备注的账号截图经账号重读救回」「WiFi 备注带密码线索仍保持自定义」；`ItemExtractionParserTest` 新增「界面描述标题改用域名」「looksLikeAccount 需要真实网站或邮箱/手机号信号」。全部 143 项 JVM 单测通过（原 139 + 4）。
+
+### 14.6 视频全屏跳首页修复与测试数据仿真化（v1.9.5）
+
+- **根因**：`VideoPlayerScreen` 切换全屏时执行 `activity.requestedOrientation = SCREEN_ORIENTATION_SENSOR_LANDSCAPE`，`MainActivity` 未声明 `configChanges`，系统在旋转时重建 Activity；`VaultApp` 的 `route` 与 `playerFullscreen` 都是 `remember`（不跨 Activity 重建保存），重建后初始路由为 `Route.Home`，所以一进全屏就回到首页，ExoPlayer 也被释放重建。
+- **修复**：`app/src/main/AndroidManifest.xml` 的 `MainActivity` 增加 `android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale"`。旋转与进入/退出全屏仅回调 `onConfigurationChanged`，不重建 Activity；`route`、`playerFullscreen`、ExoPlayer 与 `VideoPlayerScreen` 的全屏 `DisposableEffect` 保持存活，播放连续、退出全屏回到播放页。
+- **测试数据仿真化**：仓库内（测试、提示词示例、README/PRODUCT/ARCHITECTURE 与说明文档）已清除真实手机号、密码、邮箱、用户名和站点域名，统一替换为 `13800138000` / `DemoPass123` / `demo_user` / `demo@example.com` / `www.example.net`（标题示例 `Example`）；提示词示例使用虚构域名 `example.net`。全部 143 项 JVM 单测通过。

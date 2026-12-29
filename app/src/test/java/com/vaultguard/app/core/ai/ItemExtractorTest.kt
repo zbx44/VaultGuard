@@ -40,15 +40,15 @@ class ItemExtractorTest {
                     """
                         类型：账号
                         标题：密码
-                        账号：zhouboxin44
-                        密码：zhouboxin44
+                        账号：demo_user
+                        密码：demo_user
                         网址：https://github.com/login
                         备注：未添加任何备注
                     """.trimIndent()
                 }
                 else -> {
                     assertTrue(instruction.contains("只读取“标题”和“账号”"))
-                    "标题：GitHub\n账号：864533127@qq.com"
+                    "标题：GitHub\n账号：demo@example.com"
                 }
             }
         }
@@ -58,8 +58,8 @@ class ItemExtractorTest {
         assertEquals(3, recorder.calls)
         assertEquals(ItemType.PASSWORD, result.type)
         assertEquals("GitHub", result.title)
-        assertEquals("864533127@qq.com", result.username)
-        assertEquals("zhouboxin44", result.password)
+        assertEquals("demo@example.com", result.username)
+        assertEquals("demo_user", result.password)
         assertEquals("https://github.com/login", result.url)
         assertEquals("", result.note)
         assertFalse(result.accountLooksUncertain)
@@ -140,7 +140,7 @@ class ItemExtractorTest {
         val recorder = RecordingAnalyze { index, _, _ ->
             when (index) {
                 1 -> "账号密码"
-                2 -> "类型：账号\n标题：密码\n账号：zhouboxin44\n密码：zhouboxin44\n网址：https://github.com/login"
+                2 -> "类型：账号\n标题：密码\n账号：demo_user\n密码：demo_user\n网址：https://github.com/login"
                 else -> error("补读调用失败")
             }
         }
@@ -150,7 +150,7 @@ class ItemExtractorTest {
         assertEquals(3, recorder.calls)
         assertEquals("GitHub", result.title)
         assertEquals("", result.username)
-        assertEquals("zhouboxin44", result.password)
+        assertEquals("demo_user", result.password)
     }
 
     @Test
@@ -177,13 +177,13 @@ class ItemExtractorTest {
 
     @Test
     fun accountScreenshotMisclassifiedAsNoteIsRecoveredByPasswordRead() = runTest {
-        // 复现：聊天里拍照新增，分类误判成“其他备注”，只读出 标题=wenz1260、备注=wenz1260
+        // 复现：聊天里拍照新增，分类误判成“其他备注”，只读出 标题=DemoPass123、备注=DemoPass123
         val recorder = RecordingAnalyze { index, instruction, _ ->
             when (index) {
                 1 -> "其他备注"
                 2 -> {
                     assertTrue(instruction.contains("其他备注"))
-                    "类型：其他\n标题：wenz1260\n备注：wenz1260"
+                    "类型：其他\n标题：DemoPass123\n备注：DemoPass123"
                 }
                 3 -> {
                     // 备注结果太短 → 再用账号提示词识别一次，结果完整就改判为账号
@@ -191,9 +191,9 @@ class ItemExtractorTest {
                     """
                         类型：账号
                         标题：密码保险箱界面
-                        账号：13568950367
-                        密码：wenz1260
-                        网址：www.3chuang.net
+                        账号：13800138000
+                        密码：DemoPass123
+                        网址：www.example.net
                         备注：未添加任何备注
                     """.trimIndent()
                 }
@@ -205,10 +205,10 @@ class ItemExtractorTest {
 
         assertEquals(3, recorder.calls)
         assertEquals(ItemType.PASSWORD, result.type)
-        assertEquals("3chuang", result.title)
-        assertEquals("13568950367", result.username)
-        assertEquals("wenz1260", result.password)
-        assertEquals("www.3chuang.net", result.url)
+        assertEquals("Example", result.title)
+        assertEquals("13800138000", result.username)
+        assertEquals("DemoPass123", result.password)
+        assertEquals("www.example.net", result.url)
         assertEquals("", result.note)
         assertTrue(result.looksLikeAccount())
     }

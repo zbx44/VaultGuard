@@ -88,16 +88,16 @@ class ItemExtractionParserTest {
         val raw = """
             类型：账号
             标题：密码
-            账号：zhouboxin44
-            密码：zhouboxin44
+            账号：demo_user
+            密码：demo_user
             网址：https://github.com/login
             备注：未添加任何备注
         """.trimIndent()
         val result = ItemExtractionParser.parse(raw)
         assertEquals(ItemType.PASSWORD, result.type)
         assertEquals("GitHub", result.title)
-        assertEquals("zhouboxin44", result.username)
-        assertEquals("zhouboxin44", result.password)
+        assertEquals("demo_user", result.username)
+        assertEquals("demo_user", result.password)
         assertEquals("https://github.com/login", result.url)
         assertEquals("", result.note)
         assertTrue(result.accountLooksUncertain)
@@ -108,15 +108,15 @@ class ItemExtractionParserTest {
         val raw = """
             类型：账号
             标题：密码
-            帐户名称：864533127@qq.com
+            帐户名称：demo@example.com
             站点：https://github.com/login
-            密码：zhouboxin44
+            密码：demo_user
             备注：未添加任何备注
         """.trimIndent()
         val result = ItemExtractionParser.parse(raw)
         assertEquals("GitHub", result.title)
-        assertEquals("864533127@qq.com", result.username)
-        assertEquals("zhouboxin44", result.password)
+        assertEquals("demo@example.com", result.username)
+        assertEquals("demo_user", result.password)
         assertEquals("https://github.com/login", result.url)
         assertEquals("", result.note)
         assertFalse(result.accountLooksUncertain)
@@ -128,8 +128,8 @@ class ItemExtractionParserTest {
         val raw = """
             类型：账号
             标题：密码
-            账号：zhouboxin44
-            密码：zhouboxin44
+            账号：demo_user
+            密码：demo_user
         """.trimIndent()
         val result = ItemExtractionParser.parse(raw)
         assertEquals("账号信息", result.title)
@@ -139,19 +139,19 @@ class ItemExtractionParserTest {
     @Test
     fun repairFillsAccountAndRejectsPasswordDuplicate() {
         val base = ItemExtractionParser.parse(
-            "类型：账号\n标题：密码\n账号：zhouboxin44\n密码：zhouboxin44\n网址：https://github.com/login"
+            "类型：账号\n标题：密码\n账号：demo_user\n密码：demo_user\n网址：https://github.com/login"
         )
         val repaired = ItemExtractionParser.applyRepair(
             base,
-            "标题：GitHub\n账号：864533127@qq.com"
+            "标题：GitHub\n账号：demo@example.com"
         )
         assertEquals("GitHub", repaired.title)
-        assertEquals("864533127@qq.com", repaired.username)
-        assertEquals("zhouboxin44", repaired.password)
+        assertEquals("demo@example.com", repaired.username)
+        assertEquals("demo_user", repaired.password)
         assertEquals("https://github.com/login", repaired.url)
 
         // 补读仍返回密码本身：不接受，清空账号，避免把密码保存成账号
-        val bad = ItemExtractionParser.applyRepair(base, "标题：GitHub\n账号：zhouboxin44")
+        val bad = ItemExtractionParser.applyRepair(base, "标题：GitHub\n账号：demo_user")
         assertEquals("", bad.username)
         assertEquals("GitHub", bad.title)
     }
@@ -186,17 +186,17 @@ class ItemExtractionParserTest {
         val raw = """
             类型：账号
             标题：密码保险箱界面
-            账号：13568950367
-            密码：wenz1260
-            网址：www.3chuang.net
+            账号：13800138000
+            密码：DemoPass123
+            网址：www.example.net
             备注：未添加任何备注
         """.trimIndent()
         val result = ItemExtractionParser.parse(raw)
         assertEquals(ItemType.PASSWORD, result.type)
-        assertEquals("3chuang", result.title)
-        assertEquals("13568950367", result.username)
-        assertEquals("wenz1260", result.password)
-        assertEquals("www.3chuang.net", result.url)
+        assertEquals("Example", result.title)
+        assertEquals("13800138000", result.username)
+        assertEquals("DemoPass123", result.password)
+        assertEquals("www.example.net", result.url)
         assertEquals("", result.note)
         assertTrue(result.looksLikeAccount())
     }
