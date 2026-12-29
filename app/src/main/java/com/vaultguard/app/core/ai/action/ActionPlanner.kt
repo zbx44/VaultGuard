@@ -42,7 +42,7 @@ class ActionPlanner(
             budget.timeoutMs
         ).getOrElse { t -> return unavailableFallback(t) }
         when (val parsed = ActionPlanParser.parse(first)) {
-            is PlanParseResult.Success -> return decide(parsed.plan)
+            is PlanParseResult.Success -> return resolveWithRuleFallback(parsed.plan, input)
             is PlanParseResult.Failure -> {
                 if (retries <= 0) {
                     return ActionDecision.Fallback(
@@ -56,13 +56,25 @@ class ActionPlanner(
                     budget.timeoutMs
                 ).getOrElse { t -> return unavailableFallback(t) }
                 return when (val retried = ActionPlanParser.parse(second)) {
-                    is PlanParseResult.Success -> decide(retried.plan)
+                    is PlanParseResult.Success -> resolveWithRuleFallback(retried.plan, input)
                     is PlanParseResult.Failure -> ActionDecision.Fallback(
                         "没能理解这句话，可以换个说法再试，或点击下方入口手动查找。"
                     )
                 }
             }
         }
+    }
+
+    /**
+     * 模型解析成功后归类；若模型把明显的账号查询误判为 unknown / 低置信度，用规则兜底还原为
+     * search_accounts（只接管账号类只读查询，写操作与媒体请求仍走追问），避免小模型对短句失灵。
+     */
+    private fun resolveWithRuleFallback(plan: ActionPlan, input: String): ActionDecision {
+        val decision = decide(plan)
+        if (decision is ActionDecision.Clarify) {
+            RulePlanner.fallback(input)?.let { return ActionDecision.Execute(it) }
+        }
+        return decision
     }
 
     /** 按预算超时调用模型；超时转为可读错误，外层取消照常向上传播 */

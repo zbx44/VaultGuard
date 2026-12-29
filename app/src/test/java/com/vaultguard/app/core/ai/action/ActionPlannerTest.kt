@@ -115,4 +115,52 @@ class ActionPlannerTest {
         assertTrue(decision is ActionDecision.Clarify)
         assertTrue(llm.prompts.isEmpty())
     }
+
+    @Test
+    fun unknownIntentForAccountQueryFallsBackToRuleSearch() = runTest {
+        val unknown = """{"intent":"unknown","tool":"","args":{},"confidence":0.9,"needConfirm":false}"""
+        val cases = mapOf(
+            "文档中台密码" to "文档中台",
+            "文档中台账号密码" to "文档中台",
+            "个人信息里面文档中台密码" to "文档中台",
+            "帮我找一下 GitHub 的账号" to "GitHub"
+        )
+        for ((text, expected) in cases) {
+            val (planner, _) = planner(unknown)
+            val decision = planner.plan(text)
+            assertTrue("$text 应走规则兜底执行", decision is ActionDecision.Execute)
+            val plan = (decision as ActionDecision.Execute).plan
+            assertEquals("search_accounts", plan.tool)
+            assertEquals(expected, plan.args.query)
+            assertFalse(plan.needConfirm)
+        }
+    }
+
+    @Test
+    fun ruleFallbackAlsoCoversLowConfidenceAccountPlans() = runTest {
+        val weak = """{"intent":"search_accounts","tool":"search_accounts","args":{"query":"账号"},"confidence":0.3,"needConfirm":false}"""
+        val (planner, _) = planner(weak)
+        val decision = planner.plan("文档中台账号")
+        assertTrue(decision is ActionDecision.Execute)
+        assertEquals("文档中台", (decision as ActionDecision.Execute).plan.args.query)
+    }
+
+    @Test
+    fun ruleFallbackNeverTakesOverWritesOrMedia() = runTest {
+        val unknown = """{"intent":"unknown","tool":"","args":{},"confidence":0.9,"needConfirm":false}"""
+        for (text in listOf("修改 GitHub 密码", "删除我的账号", "把文档中台的密码转给同事", "找一下有账号的照片")) {
+            val (planner, _) = planner(unknown)
+            assertTrue("$text 不应被规则接管", planner.plan(text) is ActionDecision.Clarify)
+        }
+    }
+
+    @Test
+    fun ruleKeywordExtractionHandlesCommonPhrasings() {
+        assertEquals("文档中台", RulePlanner.extractKeyword("请问文档中台的密码是多少"))
+        assertEquals("文档中台", RulePlanner.extractKeyword("查一下 文档中台 的 密码"))
+        assertEquals("文档中台", RulePlanner.extractKeyword("文档中台 账号 密码"))
+        assertEquals("微信", RulePlanner.extractKeyword("我的微信登录密码"))
+        assertEquals(null, RulePlanner.extractKeyword("密码"))
+        assertEquals(null, RulePlanner.extractKeyword("账号密码是什么"))
+    }
 }

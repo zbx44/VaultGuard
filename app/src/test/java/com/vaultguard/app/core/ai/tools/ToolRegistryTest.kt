@@ -62,6 +62,11 @@ class ToolRegistryTest {
         assertEquals("GitHub", args.query)
         assertEquals("工作", args.tag)
         assertEquals(10, args.limit)
+        // 模型把“密码/账号/查询语气词”混进 query 时剥离为非关键词，避免检索不到标题
+        assertEquals("文档中台", ok("search_accounts", ActionArgs(query = "文档中台密码")).query)
+        assertEquals("文档中台", ok("search_accounts", ActionArgs(query = "文档中台 账号密码")).query)
+        assertEquals("文档中台", ok("search_accounts", ActionArgs(query = "帮我查一下文档中台的密码")).query)
+        assertEquals(null, ok("search_accounts", ActionArgs(query = "密码")).query)
     }
 
     @Test

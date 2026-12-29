@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.9.0（versionCode 16）
+> 当前版本：v1.9.1（versionCode 17）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-28。
 

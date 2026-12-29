@@ -1,6 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
+import com.vaultguard.app.core.ai.action.RulePlanner
 import com.vaultguard.app.core.model.ItemType
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
@@ -79,8 +80,10 @@ class ToolRegistry(specs: List<ToolSpec>) {
     }
 
     private fun normalizeAccountArgs(args: ActionArgs): ActionArgs {
-        val query = args.query?.trim()?.takeIf { it.isNotEmpty() }
-        require(query == null || query.length <= 60) { "query 不能超过 60 字" }
+        val rawQuery = args.query?.trim()?.takeIf { it.isNotEmpty() }
+        require(rawQuery == null || rawQuery.length <= 60) { "query 不能超过 60 字" }
+        // 模型或用户可能把“密码/账号/帮我找一下”一起塞进 query，检索前剥离这些非关键词，避免匹配不到标题
+        val query = RulePlanner.extractKeyword(rawQuery.orEmpty())
         val tag = args.tag?.trim()?.takeIf { it.isNotEmpty() }
         require(tag == null || tag.length <= 30) { "tag 不能超过 30 字" }
         require(args.limit == null || args.limit in 1..50) { "limit 必须在 1~50 之间" }

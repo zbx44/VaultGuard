@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.0（versionCode 16）
+> 版本基线：v1.9.1（versionCode 17）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-28。
 
@@ -701,7 +701,8 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 ```
 core/ai/action/ActionModels.kt      Intent、ActionArgs、ActionPlan、ActionDecision
 core/ai/action/ActionPlanParser.kt  严格 JSON 解析 + 白名单校验（只接受 3 个规划工具）
-core/ai/action/ActionPrompts.kt     few-shot 提示词（5 例）+ 重试提示词 + 用户文本清洗
+core/ai/action/ActionPrompts.kt     few-shot 提示词（6 例，含「文档中台密码」短句）+ 重试提示词 + 用户文本清洗
+core/ai/action/RulePlanner.kt       规则兜底规划器：模型误判 unknown/低置信度时把明显的账号查询还原为 search_accounts（剥离前后缀与停用词；写操作/媒体词不接管）
 core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（读取预算：maxTokens/超时/重试/few-shot；执行/追问/兜底）
 core/ai/AiSelfCheck.kt              本地 AI 性能自检档案、4 档预算映射（AiTier/AiBudget/AiDegradation）与运行时预算状态
 core/ai/tools/VaultService.kt       领域门面接口（UI 与 AI 共用；AI 只能通过它访问存储）
@@ -733,7 +734,7 @@ AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecut
 - 规划白名单：`search_accounts`（query/tag/limit）、`search_media`（mediaType/query/timeRange/albumId/tags/limit）、`update_tags`（mediaIds/add/remove）；`add_to_album`、`trash_media` 只允许由结果卡/确认卡触发，模型不能规划。
 - 参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore 一律拒绝；值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/`、反斜杠。`limit` 1..50，`mediaType` photo/video/any，`timeRange` today/last_week/last_month/last_year/all，标签 ≤20 个且每个 ≤20 字，`mediaIds` 形如 `[A-Za-z0-9._:-]{1,64}`。
 - 解析器兼容剥离 Markdown ```json 代码块与前后解释文字；任何异常返回 `PlanParseResult.Failure` 不抛出。
-- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。
+- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。v1.9.1 起模型对明显的账号查询误判 `UNKNOWN` 或低置信度时，`RulePlanner` 按规则还原为 `search_accounts`（如「文档中台密码」「个人信息里面文档中台密码」→ query=「文档中台」）；含修改/删除/转账/导出等写操作或照片/视频/标签等媒体词时不接管，仍走追问。`ToolRegistry` 规范化 `search_accounts.query` 时同样剥离「密码/账号/帮我查一下」等非关键词，避免整句塞进 query 检索不到标题。
 
 ### 13.3 工具注册与新增工具
 
