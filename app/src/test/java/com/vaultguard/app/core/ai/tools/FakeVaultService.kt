@@ -1,5 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
+import com.vaultguard.app.core.file.FileSearch
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.note.NoteFulltext
@@ -243,4 +245,76 @@ open class FakeVaultService : VaultService {
     }
 
     private fun Note.toCard(): NoteCard = NoteCard(id, title, content, tags, createdAt, updatedAt)
+
+    // ---------------- 文件域 fake（内存列表，供文件工具单测） ----------------
+
+    val files = mutableListOf<FileMeta>()
+    val fileQueries = mutableListOf<FileQuery>()
+    val renameFileCalls = mutableListOf<Pair<String, String>>()
+    val moveFileCalls = mutableListOf<Pair<String, String>>()
+    val trashFileCalls = mutableListOf<List<String>>()
+
+    override suspend fun searchFiles(query: FileQuery): List<FileSummary> {
+        fileQueries.add(query)
+        val q = query.query?.trim()?.lowercase().orEmpty()
+        val folder = query.folder?.let { FileSearch.normalizeFolder(it) }.orEmpty()
+        return files.asSequence()
+            .filter { !it.isTrashed }
+            .filter { FileSearch.inFolder(it.folder, folder) }
+            .filter { f ->
+                q.isEmpty() || f.name.lowercase().contains(q) ||
+                    f.folder.lowercase().contains(q) ||
+                    FileSearch.typeLabel(f.name, f.mime).lowercase().contains(q)
+            }
+            .sortedByDescending { it.updatedAt }
+            .take(query.limit)
+            .map { FileSummary(it.id, it.name, it.folder, it.mime, it.size, it.updatedAt) }
+            .toList()
+    }
+
+    override suspend fun fileCards(ids: List<String>): List<FileCard> {
+        val active = files.filter { !it.isTrashed }.associateBy { it.id }
+        return ids.mapNotNull { active[it] }.map { it.toCard() }
+    }
+
+    override suspend fun renameFile(id: String, name: String): FileCard? {
+        renameFileCalls.add(id to name)
+        val index = files.indexOfFirst { it.id == id && !it.isTrashed }
+        if (index < 0) return null
+        val clean = FileSearch.sanitizeName(name)
+        if (clean.isEmpty()) return null
+        val updated = files[index].copy(name = clean, updatedAt = files[index].updatedAt + 1)
+        files[index] = updated
+        return updated.toCard()
+    }
+
+    override suspend fun moveFile(id: String, folder: String): FileCard? {
+        moveFileCalls.add(id to folder)
+        val index = files.indexOfFirst { it.id == id && !it.isTrashed }
+        if (index < 0) return null
+        val updated = files[index].copy(
+            folder = FileSearch.normalizeFolder(folder),
+            updatedAt = files[index].updatedAt + 1
+        )
+        files[index] = updated
+        return updated.toCard()
+    }
+
+    override suspend fun trashFiles(ids: List<String>): FileUpdate {
+        trashFileCalls.add(ids)
+        var changed = 0
+        val missing = mutableListOf<String>()
+        for (id in ids) {
+            val index = files.indexOfFirst { it.id == id && !it.isTrashed }
+            if (index < 0) {
+                missing.add(id)
+                continue
+            }
+            files[index] = files[index].copy(deletedAt = 3_000L)
+            changed++
+        }
+        return FileUpdate(changed, missing)
+    }
+
+    private fun FileMeta.toCard(): FileCard = FileCard(id, name, folder, mime, size, addedAt, updatedAt)
 }

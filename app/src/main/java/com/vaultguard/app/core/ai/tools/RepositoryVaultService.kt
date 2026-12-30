@@ -3,6 +3,7 @@ package com.vaultguard.app.core.ai.tools
 import com.vaultguard.app.core.ai.video.VideoIndexStatus
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.model.FieldKind
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.Note
@@ -201,6 +202,39 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         content = content,
         tags = tags,
         createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    // ---------------- 文件域（v1.12）：只通过仓储读写，不接触路径 / 密钥 ----------------
+
+    override suspend fun searchFiles(query: FileQuery): List<FileSummary> =
+        repository.searchFiles(query.query, query.folder, query.limit)
+
+    override suspend fun fileCards(ids: List<String>): List<FileCard> =
+        repository.fileMetaByIds(ids).map { it.toCard() }
+
+    override suspend fun renameFile(id: String, name: String): FileCard? =
+        repository.renameFile(id, name)?.toCard()
+
+    override suspend fun moveFile(id: String, folder: String): FileCard? =
+        repository.moveFile(id, folder)?.toCard()
+
+    override suspend fun trashFiles(ids: List<String>): FileUpdate {
+        if (ids.isEmpty()) return FileUpdate(0, emptyList())
+        val active = repository.fileMetas().map { it.id }.toSet()
+        val eligible = ids.filter { it in active }
+        val missing = ids.filterNot { it in active }
+        val changed = repository.trashFiles(eligible)
+        return FileUpdate(changed, missing)
+    }
+
+    private fun FileMeta.toCard(): FileCard = FileCard(
+        id = id,
+        name = name,
+        folder = folder,
+        mime = mime,
+        size = size,
+        addedAt = addedAt,
         updatedAt = updatedAt
     )
 

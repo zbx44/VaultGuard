@@ -17,6 +17,10 @@ value class Intent private constructor(val name: String) {
         val CREATE_NOTE = Intent("create_note")
         val UPDATE_NOTE = Intent("update_note")
         val DELETE_NOTE = Intent("delete_note")
+        val SEARCH_FILES = Intent("search_files")
+        val RENAME_FILE = Intent("rename_file")
+        val MOVE_FILE = Intent("move_file")
+        val DELETE_FILE = Intent("delete_file")
         val UNKNOWN = Intent("unknown")
 
         private val UNKNOWN_WORDS = setOf("unknown", "unsupported", "none", "")

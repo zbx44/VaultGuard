@@ -28,14 +28,17 @@ import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.tools.AuditEntry
+import com.vaultguard.app.core.ai.tools.FileSummary
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
+import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.uc.UcBatchText
 import com.vaultguard.app.core.uc.UcImportBatchResult
 import com.vaultguard.app.core.uc.UcImportFailure
 import com.vaultguard.app.core.uc.UcImportRequest
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.model.NoteMeta
@@ -85,6 +88,12 @@ data class VaultUiState(
     val notes: List<NoteMeta> = emptyList(),
     /** 回收站里的笔记 */
     val noteTrash: List<NoteMeta> = emptyList(),
+    /** 加密文件（有效，按更新时间倒序） */
+    val files: List<FileMeta> = emptyList(),
+    /** 回收站里的文件 */
+    val fileTrash: List<FileMeta> = emptyList(),
+    /** 文件页当前所在虚拟文件夹（"" 为根目录） */
+    val fileFolder: String = "",
     /** UC 视频导入进度文字；null 表示当前没有导入任务 */
     val ucProgress: String? = null,
     /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
@@ -170,6 +179,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     trashEntries = runCatching { repository.trashEntries() }.getOrDefault(emptyList()),
                     notes = runCatching { repository.noteMetas() }.getOrDefault(emptyList()),
                     noteTrash = runCatching { repository.noteTrashMetas() }.getOrDefault(emptyList()),
+                    files = runCatching { repository.fileMetas() }.getOrDefault(emptyList()),
+                    fileTrash = runCatching { repository.fileTrashMetas() }.getOrDefault(emptyList()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = llmStatus,
@@ -681,6 +692,107 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { showToast("恢复失败：${it.message ?: "未知错误"}") }
             refresh()
         }
+    }
+
+    // ---------------- 加密文件（v1.12 文件域，与聊天工具共用同一套加密存储） ----------------
+
+    /** 切换文件页当前文件夹（"" 表示根目录） */
+    fun setFileFolder(folder: String) {
+        _uiState.update { it.copy(fileFolder = FileSearch.normalizeFolder(folder)) }
+    }
+
+    /** 通过系统文件选择器导入已有文件（可多选）到当前文件夹：只复制加密密文，不删原文件 */
+    fun importFiles(context: Context, uris: List<Uri>, onDone: () -> Unit = {}) {
+        if (uris.isEmpty() || _uiState.value.busy) return
+        viewModelScope.launch {
+            val folder = _uiState.value.fileFolder
+            _uiState.update { it.copy(busy = true, progressText = "正在准备加密文件…") }
+            val outcome = runCatching {
+                repository.importFilesFromUris(context, uris, folder) { index, total, name ->
+                    _uiState.update {
+                        it.copy(progressText = "正在加密 ${index + 1}/$total：${name.take(24)}")
+                    }
+                }
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            refresh()
+            outcome.onSuccess { result ->
+                if (result.added == 0) {
+                    val reason = when {
+                        result.insufficientSpace > 0 -> "手机剩余空间不足"
+                        result.failed > 0 -> "文件过大或无法读取"
+                        else -> "请重试"
+                    }
+                    showToast("没有文件被加密，$reason")
+                } else {
+                    val extra = buildString {
+                        if (result.failed > 0) append("，${result.failed} 个失败")
+                        if (result.insufficientSpace > 0) append("（${result.insufficientSpace} 个空间不足）")
+                    }
+                    showToast("已加密 ${result.added} 个文件$extra")
+                }
+            }.onFailure { showToast("文件加密失败：${it.message ?: "未知错误"}") }
+            onDone()
+        }
+    }
+
+    /** 文件改名（只改加密清单，不动密文） */
+    fun renameFileEntry(id: String, newName: String) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            runCatching { repository.renameFile(id, newName) }
+                .onSuccess { updated ->
+                    showToast(
+                        if (updated == null) "没有找到这个文件（可能已移入回收站）"
+                        else "已改名为「${updated.name.take(24)}」"
+                    )
+                }
+                .onFailure { showToast("改名失败：${it.message ?: "未知错误"}") }
+            refresh()
+        }
+    }
+
+    /** 把文件移动到指定虚拟文件夹（folder 为空表示根目录） */
+    fun moveFileEntry(id: String, folder: String) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            runCatching { repository.moveFile(id, folder) }
+                .onSuccess { updated ->
+                    showToast(
+                        if (updated == null) "没有找到这个文件（可能已移入回收站）"
+                        else "已移动到「${FileSearch.folderLabel(updated.folder)}」"
+                    )
+                }
+                .onFailure { showToast("移动失败：${it.message ?: "未知错误"}") }
+            refresh()
+        }
+    }
+
+    /** 文件移入回收站（可恢复） */
+    fun deleteFileEntry(id: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.trashFiles(listOf(id)) }
+                .onSuccess { showToast("已把文件移入回收站（可恢复）") }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
+            refresh()
+            onDone()
+        }
+    }
+
+    /** 回收站：恢复文件 */
+    fun restoreFile(meta: FileMeta) {
+        viewModelScope.launch {
+            runCatching { repository.restoreFiles(listOf(meta.id)) }
+                .onSuccess { showToast("已恢复文件「${meta.name.take(24)}」") }
+                .onFailure { showToast("恢复失败：${it.message ?: "未知错误"}") }
+            refresh()
+        }
+    }
+
+    /** 文件列表页搜索（走加密全文倒排索引）；空查询返回空列表 */
+    suspend fun searchFilesForUi(query: String): List<FileSummary> {
+        if (query.isBlank()) return emptyList()
+        return runCatching { repository.searchFiles(query, null, 30) }.getOrDefault(emptyList())
     }
 
     fun downloadNoteImage(context: Context, itemId: String, entry: MediaEntry) {
@@ -1335,7 +1447,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 aiCheckProgress = null,
                 videoIndexes = emptyMap(),
                 notes = emptyList(),
-                noteTrash = emptyList()
+                noteTrash = emptyList(),
+                files = emptyList(),
+                fileTrash = emptyList(),
+                fileFolder = ""
             )
         }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载

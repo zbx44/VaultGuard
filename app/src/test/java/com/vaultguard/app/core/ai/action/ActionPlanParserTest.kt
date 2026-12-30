@@ -176,7 +176,7 @@ class ActionPlanParserTest {
     @Test
     fun parsesNewDomainToolFromRegistryWithoutParserChanges() {
         val renameFile = ToolSpec(
-            name = "rename_file",
+            name = "rename_doc",
             description = "重命名文件（写操作，必须用户确认后执行）",
             domain = ToolDomain.FILE,
             keywords = listOf("重命名", "文件"),
@@ -188,25 +188,25 @@ class ActionPlanParserTest {
         val registry = registryWith(renameFile)
 
         // 参数名含 file 不再被一律拒绝，合法性由 ToolSpec.argSchema 白名单决定
-        val compact = success("rename_file|fileId=f-1|fileName=年度总结.pdf", registry)
-        assertEquals("rename_file", compact.tool)
-        assertEquals(Intent.ofTool("rename_file"), compact.intent)
+        val compact = success("rename_doc|fileId=f-1|fileName=年度总结.pdf", registry)
+        assertEquals("rename_doc", compact.tool)
+        assertEquals(Intent.ofTool("rename_doc"), compact.intent)
         assertEquals("f-1", compact.args.text("fileId"))
         assertEquals("年度总结.pdf", compact.args.text("fileName"))
 
         val json = success(
-            """{"tool":"rename_file","args":{"fileId":"f-1","fileName":"年度总结.pdf"}}""",
+            """{"tool":"rename_doc","args":{"fileId":"f-1","fileName":"年度总结.pdf"}}""",
             registry
         )
         assertEquals("年度总结.pdf", json.args.text("fileName"))
 
         // 未登记在 schema 的路径参数仍被拒绝
-        val pathReason = failure("""{"tool":"rename_file","args":{"fileId":"f-1","path":"/data/data/vault"}}""", registry)
+        val pathReason = failure("""{"tool":"rename_doc","args":{"fileId":"f-1","path":"/data/data/vault"}}""", registry)
         assertTrue(pathReason.contains("不允许的参数"))
         // 缺少必填参数
-        assertTrue(failure("rename_file|fileName=a.pdf", registry).isNotBlank())
+        assertTrue(failure("rename_doc|fileName=a.pdf", registry).isNotBlank())
         // 默认注册表没有该工具
-        assertTrue(failure("rename_file|fileId=f-1").contains("没有找到"))
+        assertTrue(failure("rename_doc|fileId=f-1").contains("没有找到"))
     }
 
     @Test

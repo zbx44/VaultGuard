@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +42,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vaultguard.app.core.file.FileSearch
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaSource
 import com.vaultguard.app.core.model.NoteMeta
@@ -52,7 +55,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 回收站：移入回收站的图片/视频与笔记可恢复或清空；清空后密文永久删除 */
+/** 回收站：移入回收站的图片/视频、笔记与文件可恢复或清空；清空后密文永久删除 */
 @Composable
 fun TrashScreen(
     entries: List<MediaEntry>,
@@ -61,10 +64,12 @@ fun TrashScreen(
     onRestore: (MediaEntry) -> Unit,
     onEmpty: () -> Unit,
     noteEntries: List<NoteMeta> = emptyList(),
-    onRestoreNote: (NoteMeta) -> Unit = {}
+    onRestoreNote: (NoteMeta) -> Unit = {},
+    fileEntries: List<FileMeta> = emptyList(),
+    onRestoreFile: (FileMeta) -> Unit = {}
 ) {
     var confirmEmpty by remember { mutableStateOf(false) }
-    val total = entries.size + noteEntries.size
+    val total = entries.size + noteEntries.size + fileEntries.size
     Column(Modifier.fillMaxSize()) {
         Card(
             modifier = Modifier
@@ -92,7 +97,7 @@ fun TrashScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "已移入的图片/视频/笔记不会出现在相册、视频列表、笔记列表和 AI 搜索中",
+                            text = "已移入的图片/视频/笔记/文件不会出现在相册、视频列表、笔记列表、文件列表和 AI 搜索中",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -125,7 +130,7 @@ fun TrashScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "在聊天卡片、播放页或笔记页删除的图片/视频/笔记会先进入这里，可随时恢复。",
+                    text = "在聊天卡片、播放页、笔记页或文件页删除的图片/视频/笔记/文件会先进入这里，可随时恢复。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -138,6 +143,9 @@ fun TrashScreen(
                 items(noteEntries, key = { "note-${it.id}" }) { meta ->
                     NoteTrashRow(meta, onRestoreNote)
                 }
+                items(fileEntries, key = { "file-${it.id}" }) { meta ->
+                    FileTrashRow(meta, onRestoreFile)
+                }
                 items(entries, key = { it.id }) { entry ->
                     TrashRow(entry, loadThumbnail, onRestore)
                 }
@@ -149,6 +157,7 @@ fun TrashScreen(
         val detail = buildList {
             if (entries.isNotEmpty()) add("${entries.size} 个媒体")
             if (noteEntries.isNotEmpty()) add("${noteEntries.size} 条笔记")
+            if (fileEntries.isNotEmpty()) add("${fileEntries.size} 个文件")
         }.joinToString("和")
         ConfirmDialog(
             title = "清空回收站？",
@@ -206,6 +215,64 @@ private fun NoteTrashRow(
                 val parts = buildList {
                     add("笔记")
                     add("${meta.charCount} 字")
+                    add("移入于 ${SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(meta.deletedAt))}")
+                }
+                Text(
+                    text = parts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
+            TextButton(onClick = { onRestore(meta) }) { Text("恢复") }
+        }
+    }
+}
+
+@Composable
+private fun FileTrashRow(
+    meta: FileMeta,
+    onRestore: (FileMeta) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.InsertDriveFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = meta.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val parts = buildList {
+                    add("文件")
+                    add(FileSearch.typeLabel(meta.name, meta.mime))
+                    if (meta.size > 0) add(formatBytes(meta.size))
+                    add("位于「${FileSearch.folderLabel(meta.folder)}」")
                     add("移入于 ${SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(meta.deletedAt))}")
                 }
                 Text(

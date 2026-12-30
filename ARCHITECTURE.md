@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.11.0（versionCode 28）
+> 版本基线：v1.12.0（versionCode 29）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -238,6 +238,9 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | `vault/notes/notes-index.enc.json` | 笔记元数据索引（`NoteIndex(metas)`：标题/标签/字数/预览/创建与更新时间/回收站时间） | 是（VMK + `AAD_NOTE_INDEX`） |
 | `vault/index/notes-fulltext.enc.json` | 笔记全文倒排索引（`NoteFulltextIndex`：postings / tokensByNote / version） | 是（VMK + `AAD_NOTE_FULLTEXT`） |
 | `vault/index/video_segments/<videoId>.enc.json` | 视频 AI 片段索引（每 60s 一帧） | 是（VMK + 绑定 videoId 的 AAD） |
+| `vault/files/<uuid>.enc` | 加密文件内容（SYV1 分块密文，AAD 命名空间 `file:<fileId>`） | 是（VMK + GCM，AAD 绑定 `file:<fileId>`、salt 与块序号） |
+| `vault/files/files-index.enc.json` | 文件元数据清单（`FileIndex(files)`：文件名/虚拟文件夹/类型/大小/时间/回收站时间；文件名唯一来源） | 是（VMK + `AAD_FILE_INDEX`） |
+| `vault/index/files-fulltext.enc.json` | 文件全文倒排索引（`FileFulltextIndex`：postings / tokensByFile / version；可由清单重建） | 是（VMK + `AAD_FILE_FULLTEXT`） |
 | `cacheDir/exports/vaultguard-<时间>.vault` | 分享导出用的临时备份文件 | 是（整包密文） |
 | `cacheDir/import-<uuid>/` | ZIP 备份解包临时目录，导入结束 `deleteRecursively` | 解包出的仍是密文 |
 | `llm/qwen3.5-0.8b-q4_k_m.gguf` | 本地多模态主模型（Qwen3.5-0.8B Q4_K_M，约 508 MB），用户经 SAF 导入后复制到此，固定文件名 | 否（公开开源模型，不含用户数据；不随 APK 打包、不参与备份） |
@@ -311,7 +314,8 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 - 图片：`addMediaFromUris`（逐张 `readBytes→seal→mediaStore.write`，成功后更新索引；返回 `MediaAddOutcome(added, failed, uris)`）；`readMediaBytes`；`deleteMedia`（删密文+删索引）。
 - 视频：`addVideosFromUris`（逐个 `encryptToFile` 到 `.tmp` 再 rename；空间检查 `剩余空间 < 原大小 + 73B + 32MiB` 则跳过并计入 `insufficientSpace`；失败回滚临时/目标文件；成功后提取缩略图加密写 `.thumb.enc`、写 `MediaEntry(kind=video, duration, width, height)` 并**逐个**落盘索引；区分 `mediaStoreUris` / `otherUris`）；`videoEntries()`；`readMediaThumb`；`newVideoDataSource(id)`；`deleteMedia` 通用。
 - 笔记（v1.11.0）：`createNote(title,content,tags)` / `updateNote(id,title?,content?,tags?)`（回收站内不可改；空标题保留原标题）/ `trashNotes(ids)`（置 `deletedAt` 并从全文索引移除）/ `restoreNotes(ids)`（清 `deletedAt` 并重新 upsert 全文索引）/ `purgeTrashedNotes(vmk,ids)`（永久删除密文与索引，仅由 `emptyTrash()` 调用）；查询 `noteMetas()`、`noteTrashMetas()`、`noteByIds(ids)`、`readNoteById(id)`、`searchNotes(query?,tag?,limit)`（返回 `NoteSummary`，只含标题/标签/摘要片段/字数/更新时间）。每步写盘顺序：笔记密文 → 元数据索引 → 全文索引，全部 `.tmp` + fsync + rename；内存缓存 `noteIndexCache / noteCache / noteFulltextCache` 在 `DomainMemory` 登记 `"notes"`。
-- 备份：`buildBackupPayload`（无视频且无笔记→JSON+图片 base64；有视频或笔记→ZIP：`vault.json` + `media/` 原始加密媒体文件 + `notes/` 有效笔记密文）、`exportToUri`、`createShareFile`、`importFromUri`（校验→验证密码→写主文件→清空并恢复媒体与笔记→解锁）。
+- 文件（v1.12.0）：`importFilesFromUris(context, uris, folder, onProgress)`（逐个 `queryDisplayName→FileSearch.sanitizeName`、`declaredSize > MAX_FILE_BYTES(2GiB)` 记失败、`usableSpace < declaredSize + FILE_SPACE_MARGIN(32MiB)` 记 `insufficientSpace`、`FileCrypto.encryptToFile` 到 `files/<id>.enc.tmp` 后原子改名；返回 `FileImportOutcome(added, failed, insufficientSpace)`，只复制密文、不删改原文件）；查询 `fileMetas()`（按 updatedAt 倒序）、`fileTrashMetas()`、`fileMetaByIds(ids)`、`searchFiles(query?, folder?, limit)`（folder 先 `normalizeFolder` 再 `inFolder` 过滤，query 空按 updatedAt 倒序，否则用 `FileSearch.search(loadFileFulltext(...))` 按分数降序再按 updatedAt/fileId）；写操作 `renameFile(id, name)` / `moveFile(id, folder)`（`withFileMeta` 更新并 upsert 全文索引）、`trashFiles(ids)`（置 `deletedAt` 并从全文移除）、`restoreFiles(ids)`（清 `deletedAt` 重新 upsert）、`purgeTrashedFiles(vmk, ids)`（永久删密文与索引，仅由 `emptyTrash()` 调用）；`collectBackupFileData(vmk)` 收集有效且密文存在的文件密文与只含有效项的加密清单；`restoreFileFile(source)` 仅接受 `files-index.enc.json` 或 `FILE_CIPHER_NAME = [A-Za-z0-9_-]{1,64}\.enc`。写盘顺序：密文 → 清单 → 全文索引，均 `.tmp` + fsync + rename；`loadFileIndex` 读不到时返回空清单且**不覆盖磁盘**（文件名无法从密文恢复）；`loadFileFulltext` 版本不符/损坏时由清单重建并落盘；内存缓存 `fileIndexCache / fileFulltextCache` 在 `DomainMemory` 登记 `"files"`。
+- 备份：`buildBackupPayload`（无视频、无笔记且无文件→JSON+图片 base64；有视频/笔记/文件→ZIP：`vault.json` + `media/` 原始加密媒体文件 + `notes/` 有效笔记密文 + `files/` 文件密文与 `files/files-index.enc.json`）、`exportToUri`、`createShareFile`、`importFromUri`（校验→验证密码→写主文件→清空并恢复媒体、笔记与文件（`vault/files` 删除重建，`readBackup` 把 `files/` 解到临时 `files/` 子目录）→解锁）。
 - 新鲜度/竞态：视频导入每个文件开始前重新 `requireSession()`，中途锁库会立即中止；写盘统一在 `Dispatchers.IO`。
 
 ### 6.5 Util
@@ -325,12 +329,13 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 - `VaultItem`：通用 `title/username/password/url/note`；银行卡 `bankName/branchName/cardNumber/cardHolder`；身份 `identityOwner(默认"本人")/realName/idNumber`；OTP `otpIssuer/otpAccount/otpSecret/otpPeriod/otpDigits/otpAlgorithm`；`customFields: List<CustomField(label,value,kind)>`；`createdAt/updatedAt`；`subtitle` 生成列表副标题。
 - `MediaEntry / MediaIndex / SealedMediaArchive / MediaKind`。
 - 笔记（v1.11.0）：`Note(id, title, content, tags, createdAt, updatedAt, deletedAt=0L)`（`isTrashed`、`charCount`、`toMeta()`、`preview()`）；`NoteMeta(id, title, tags, createdAt, updatedAt, deletedAt, charCount, preview)`；`NoteIndex(notes)`；`NoteFulltextIndex(version, updatedAt, postings: Map<token, List<noteId>>, tokensByNote: Map<noteId, List<token>>)`。
+- 文件（v1.12.0）：`FileEntry(id=UUID, name, folder="", mime="application/octet-stream", size=0L, addedAt, updatedAt, deletedAt=0L)`（`isTrashed`、`toMeta()`）；`FileMeta` 同字段（`addedAt/updatedAt` 默认 0）；`FileIndex(files)`；`FileFulltextIndex(version, updatedAt, postings: Map<token, List<fileId>>, tokensByFile: Map<fileId, List<token>>)`。
 - UI 字段定义：`VaultItemFields.fieldsFor(item)` 按类型生成 `FieldSpec(key,label,value,secret,multiline,choices,canGenerate)`；`updateField` 写回；`searchableText` 供列表搜索（仅内存）。
 
 ### 6.7 `VaultViewModel`
 
-- `VaultUiState`：`initialized, unlocked, items, mediaEntries, videoEntries, noteEntries, trashEntries, notes, noteTrash, busy, progressText, toast, lockedOutUntil, autoLockSeconds, clipboardClearSeconds, …`（`notes` / `noteTrash` 为 v1.11.0 笔记元数据，锁定时清空）。
-- 动作：`refresh`、`createVault`、`unlockWithPassword`（统一 `handleUnlockResult`）、`changeMasterPassword`、`saveItem`、`deleteItem`、设置更新、`copyToClipboard`、`shareExport/exportToUri/importFromUri`、`pickAndEncryptImages`（→ 请求删除原图）、`pickAndEncryptVideos`（→ 进度文本 → SAF 文件尝试删除 → 请求 MediaStore 删除）、`downloadMediaImage`（保存到 `Pictures/私语`）、`deleteMediaImage/deleteVideo`、`loadImage(id,thumbnail)`（缩略图按 ID 缓存）、`loadVideoThumbnail`、`videoDataSourceFactory`、笔记 `saveNote/deleteNote/restoreNote/loadNoteForEdit/searchNotesForUi`（v1.11.0）、`onAppBackground/onAppForeground/lock`。
+- `VaultUiState`：`initialized, unlocked, items, mediaEntries, videoEntries, noteEntries, trashEntries, notes, noteTrash, files, fileTrash, fileFolder, busy, progressText, toast, lockedOutUntil, autoLockSeconds, clipboardClearSeconds, …`（`notes` / `noteTrash` 为 v1.11.0 笔记元数据；`files` / `fileTrash` 为 v1.12.0 文件元数据、`fileFolder` 为当前虚拟文件夹，锁定时清空）。
+- 动作：`refresh`、`createVault`、`unlockWithPassword`（统一 `handleUnlockResult`）、`changeMasterPassword`、`saveItem`、`deleteItem`、设置更新、`copyToClipboard`、`shareExport/exportToUri/importFromUri`、`pickAndEncryptImages`（→ 请求删除原图）、`pickAndEncryptVideos`（→ 进度文本 → SAF 文件尝试删除 → 请求 MediaStore 删除）、`downloadMediaImage`（保存到 `Pictures/私语`）、`deleteMediaImage/deleteVideo`、`loadImage(id,thumbnail)`（缩略图按 ID 缓存）、`loadVideoThumbnail`、`videoDataSourceFactory`、笔记 `saveNote/deleteNote/restoreNote/loadNoteForEdit/searchNotesForUi`（v1.11.0）、文件 `setFileFolder/importFiles/renameFileEntry/moveFileEntry/deleteFileEntry/restoreFile/searchFilesForUi`（v1.12.0）、`onAppBackground/onAppForeground/lock`。
 - `toast` 通过 `VaultApp` 的 `SnackbarHost` 展示 3.2 秒。
 
 ---
@@ -346,6 +351,7 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | `List` | `VaultListScreen` | Home | 条目列表 + 搜索 + 类型图标；右下 FAB 新增；顶栏设置与锁定 |
 | `Notes` | `NotesListScreen` | Home | 笔记列表（v1.11.0）：搜索框走加密全文索引、卡片显示标题/预览/标签/更新时间/字数、删除二次确认进回收站；右下 FAB 新建；顶栏设置与锁定 |
 | `NoteEditor(id?)` | `NoteEditorScreen` | Notes | 笔记新建/编辑（v1.11.0）：标题（可空自动取正文首行）、正文多行、标签输入；保存加密；已有笔记可移入回收站（二次确认）；不存在时提示返回 |
+| `Files` | `FilesListScreen` | Home | 加密文件（v1.12.0）：搜索（文件名/文件夹/类型）、面包屑虚拟文件夹、导入多选（FAB 与「＋ 导入文件」）、文件操作框（改名 / 移动到文件夹 / 移入回收站二次确认）；顶栏设置与锁定 |
 | `Detail(id)` | `ItemDetailScreen` | List | 字段展示/隐藏、复制（自动清剪贴板）、OTP 实时码与倒计时、编辑、删除确认 |
 | `Editor(id?)` | `ItemEditorScreen` | List | 类型 Chip 切换、动态字段、密码显示切换、密码生成器、自定义字段增删 |
 | `Media` | `MediaGalleryScreen` | Home | 图片缩略图网格、多选导入入口、删除确认 |
@@ -652,7 +658,8 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 
 13. `DuplicateFinderTest`（4 个，JVM 无 Android 依赖）：SHA-256 相同即使无感知哈希也成组；dHash 阈值内（距离 2）成组而距离 16 不成组；空感知哈希不参与近似匹配、`hammingHex` 对非 16 位输入返回 65、全 0 与全 1 距离 64；阈值包含边界且传递链（a-b=4, b-c=4, a-c=8）合并为一组。
 14. `AiResultParserTest`（5 个）：标准三行（含 `<|im_start|>`/`<|im_end|>`）解析；编号/英文冒号/Tags 前缀与标签去重；非结构化输出退化为首行描述；纯特殊 token 输出为空；`LocalLlm.cleanOutput` 去特殊 token 与截断后缀。
-15. 笔记域（v1.11.0，JVM 无 Android 依赖）：`NoteFulltextTest`（10 个：中文单字/双字权重与英文单词小写、检索加权排序与单字不误召回、标题/标签入索引、upsert 替换旧词元与 remove 清空 postings、回收站不入索引、超长截断至 4000 字、snippet 居中与省略号、derive/normalize 标题、标签清洗、正文规范化）；`NoteCipherTest`（6 个：笔记密文往返且不含明文、随机 IV、回收站字段往返、错密钥/错 noteId/篡改密文失败、索引与全文索引 AAD 互相隔离、空索引往返）；`NoteToolsTest`（12 个：新建确认后执行且确认卡/审计/模型视图不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记、删除进回收站与缺失 ID、参数校验、一行式指令含花括号与标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）。
+15. 文件域（v1.12.0，JVM 无 Android 依赖）：`FileCipherTest`（6 个：清单往返且不含文件名/文件夹明文与随机 IV、回收站字段往返、错密钥/篡改/非 JSON 失败、全文索引往返且不含明文、清单/全文/笔记索引密文 AAD 互不可解、空索引往返）；`FileCryptoTest`（3 个：文件密文 SYV1 往返 + 随机块读取 + 尾部读取、`file:` 命名空间与视频密文互不可解 / 错密钥 / 错 fileId 拒绝、空文件）；`FileSearchTest`（10 个：文件名合法性、导入名清洗与超长保扩展名、文件夹归一（别名/斜杠/非法字符/30 字段/5 级/100 字）、导航辅助（folderLabel/parentFolder/childName/inFolder）、类型标签、文件名/文件夹/类型三类检索 + 英文大小写不敏感、打分排序与同分 fileId 升序 + 仅权重 2 词元生效、改名/移动清旧词元 + 重复 upsert 幂等、回收站移除与恢复/永久删除、超长查询截断）；`FileToolsTest`（16 个：搜索卡片与模型视图（type/size/updatedAt）、folder 范围与默认 limit 20、空结果提示、「加密文件」引导，改名先确认后执行且确认卡/审计/modelView 正确、取消不改动、回收站文件不可改名、移动（含多级文件夹）、根目录别名归一、目标缺失回执，删除进回收站与缺失 ID 文案、全部非法参数（缺 fileId/newName/folder/fileIds、非法字符、超长、非法 ID、超 50 项、limit 越界、不支持参数）均不触碰存储、一行式指令解析与路径样值拒绝、规划器对文件写工具强制确认、spec 指南与提示词规则）。
+16. 笔记域（v1.11.0，JVM 无 Android 依赖）：`NoteFulltextTest`（10 个：中文单字/双字权重与英文单词小写、检索加权排序与单字不误召回、标题/标签入索引、upsert 替换旧词元与 remove 清空 postings、回收站不入索引、超长截断至 4000 字、snippet 居中与省略号、derive/normalize 标题、标签清洗、正文规范化）；`NoteCipherTest`（6 个：笔记密文往返且不含明文、随机 IV、回收站字段往返、错密钥/错 noteId/篡改密文失败、索引与全文索引 AAD 互相隔离、空索引往返）；`NoteToolsTest`（12 个：新建确认后执行且确认卡/审计/模型视图不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记、删除进回收站与缺失 ID、参数校验、一行式指令含花括号与标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）。
 
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 
@@ -699,7 +706,7 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 4. 仅执行阶段的工具（结果卡/确认卡触发）设 `plannerVisible=false, stage=EXECUTE`；规划阶段可用的工具设默认值并在 `guide` 给出简洁的一行说明（新工具会按注册表自动进入提示词）。
 5. 新资产域的存储与内存缓存：加密文件放 `store.rootDir` 对应子目录并采用「密文临时文件 + fsync + rename」原子写；内存缓存必须在 `VaultRepository` 的 `init` 块通过 `domainMemory.register("<domain>") { ... }` 登记清理动作；备份打包/导入与删除资产时的同步清理不要遗漏。
 6. 补 JVM 单测：工具参数校验（`ToolRegistryTest`）、规划解析（`ActionPlanParserTest/ActionPlannerTest` 可用自定义 `ToolRegistry` 注入只属于测试的 spec）、写操作确认与审计不泄漏（`ToolExecutorTest`）。
-7. 完整参考实现见 v1.11.0 笔记域：`core/model/Note.kt` + `core/note/{NoteCipher,NoteFulltext}.kt` + `VaultRepository` 笔记段 + `ToolRegistry` 4 个 `NOTE` 域 `ToolSpec` + `RepositoryVaultService` 覆盖 + `ui/notes/NotesScreens.kt` + 回收站/备份扩展；新增文件域（v1.12.0）按同一结构复制即可。
+7. 完整参考实现见 v1.11.0 笔记域与 v1.12.0 文件域：`core/model/{Note,FileDoc}.kt` + `core/{note,file}/…` + `VaultRepository` 对应域字段段 + `ToolRegistry` 4 个 `NOTE`/`FILE` 域 `ToolSpec` + `RepositoryVaultService` 覆盖 + `ui/{notes,files}/…Screens.kt` + 回收站/备份扩展；新增资产域（如 v1.13.0 本地 RAG）按同一结构复制即可。
 
 ### 其他应用复用本地 LLM
 1. 本地发布 `:llmcore` AAR（`./gradlew :llmcore:assembleRelease`，产物在 `llmcore/build/outputs/aar/`），或直接把 `llmcore/` 作为源码模块引入目标工程。
@@ -941,3 +948,15 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 
 - **UI 行数限制移除**：`ui/media/VideoAiAnalysis.kt` 的 `VideoSegmentRow` 中 `segment.desc` 去掉 `maxLines = 2` 与 `TextOverflow.Ellipsis`，标签行去掉 `maxLines = 1`；`VideoAnalysisContent` 顶部视频标签行去掉 `maxLines = 2`。`ui/media/VideoScreens.kt` 的 `VideoCard` 标签行（原 `maxLines = 2`）与 `ui/chat/ChatScreen.kt` 的 `matchedSegments` 描述/标签（原 `maxLines = 2 / 1`）同步去掉截断，均改为自然换行完整显示。`LazyColumn` 项高度自适应，无需改动索引结构、解析器（desc 30 字 / tags≤4 的限制保留）或加密存储。
 - **测试与构建**：未新增 JVM 用例（纯 Compose 展示参数调整）；全部 JVM 单测通过；`assembleRelease` 成功，APK 为 versionCode 26 / versionName 1.9.10，权限清单未新增权限。
+
+### 14.14 加密文件域（v1.12.0）
+
+- **AAD 与信封**：`CryptoConstants` 新增 `AAD_FILE_INDEX = "vaultguard:file-index:v1"`、`AAD_FILE_FULLTEXT = "vaultguard:file-fulltext:v1"`；`core/model/FileDoc.kt` 定义 `FileEntry / FileMeta / FileIndex / FileFulltextIndex`（`FILE_FULLTEXT_VERSION=1`）；`core/file/FileCipher.kt` 用 `AesGcmCipher` + `SealedBlob` + `VaultFile.JsonCodec` 封装 `sealIndex/openIndex` 与 `sealFulltext/openFulltext`，open 统一 `runCatching{...}.getOrNull()` 失败即拒。
+- **文件内容加密**：`core/file/FileCrypto.kt` 不复制、不修改 SYV1 实现，仅调用 `VideoCrypto.encryptToFile/openReader/decryptToStream`，`aadId(fileId) = "file:<fileId>"`，`CHUNK_SIZE = VideoCrypto.DEFAULT_CHUNK_SIZE`（1 MiB，SYV1 允许 16 KiB~8 MiB）；密文与视频密文即使 ID 相同也因 AAD 不同而无法互解；大文件全程流式，不落明文临时文件。
+- **检索与命名**：`core/file/FileSearch.kt` 纯 Kotlin（无 Android 依赖）——`weightedTokens` 复用 `NoteFulltext`；索引文本 = 文件名 + 文件夹（`/` 换空格）+ `typeLabel(name, mime)`（PDF/文档/表格/演示文稿/文本/图片/视频/音频/压缩包/安装包/代码/文件，扩展名优先、MIME `image/`/`video/`/`audio/` 兜底）；`build/upsert/remove/search` 与笔记域同构，`removeTokens` 用 `tokensByFile` 精准清除旧词元（缺记录时全量扫描 postings 兜底）；`Hit(fileId, score, matchedTokens)` 按 score 降序、fileId 升序；`isValidName / sanitizeName / cleanSegment / normalizeFolder / folderLabel / parentFolder / childName / inFolder` 统一命名与虚拟文件夹规则；`childName(folder, current)` 在 `folder == current` 或不在 `current` 内时返回空串（列表页据此过滤）。
+- **仓储**：`VaultRepository` 新增「加密文件」整段（`fileIndexCache/fileFulltextCache`、`filesDir=vault/files`、`filesIndexFile/files-index.enc.json`、`fileFulltextFile=vault/index/files-fulltext.enc.json`、`fileCipherFile(id)`（ID 清洗 + `.enc`）、`readFileIndexFile/writeFileIndexFile/loadFileIndex/withFileMeta/loadFileFulltext/persistFileMeta/queryDisplayName/querySize`）；`importFilesFromUris`、`fileMetas/fileTrashMetas/fileMetaByIds/searchFiles/renameFile/moveFile/trashFiles/restoreFiles/purgeTrashedFiles/collectBackupFileData/restoreFileFile`；`emptyTrash()` 追加永久删除回收站文件密文；`buildBackupPayload` 增加 `fileFiles/fileManifest`（旧单 JSON 条件追加 `fileFiles.isEmpty()`），ZIP 写入 `files/files-index.enc.json` 与 `files/<id>.enc`；`importFromUri` 清理 `vault/files` 并从临时 `files/` 目录 `restoreFileFile`；`DomainMemory` 在 `init` 块注册 `"files"`；常量 `FILES_INDEX_FILE_NAME / FILE_CIPHER_NAME / MAX_FILE_BYTES(2 GiB) / FILE_SPACE_MARGIN(32 MiB)`。
+- **备份格式**：`ExportImportService.BackupPayload` 增加 `fileFiles: List<File> = emptyList()`、`fileManifest: String? = null`；`writeBackup` ZIP 分支在 `notes/` 之后写 `files/files-index.enc.json`（`fileManifest` 非空时）再 `writeFiles(zip, FILES_DIR_PREFIX, payload.fileFiles, buffer)`；`readBackup` 增加 `name.startsWith("files/") -> extractEntry(zip, tempDir, FILES_SUBDIR, name)`；`FILES_DIR_PREFIX="files/"`、`FILES_MANIFEST_NAME="files-index.enc.json"`、`FILES_SUBDIR="files"`。
+- **工具与 Service**：`VaultService` 新增默认实现 `searchFiles(FileQuery)/fileCards(ids)/renameFile/moveFile/trashFiles` 与 `FileQuery/FileSummary/FileCard/FileUpdate`；`RepositoryVaultService` 覆盖（`trashFiles` 先取活跃 ID 再调仓储，返回 `FileUpdate(changed, missingIds)`）；`RepositoryVaultService` 另有 `VaultService.fileCards` 的 `FileCard` 映射；`ToolRegistry` 新增常量 `TOOL_SEARCH_FILES/TOOL_RENAME_FILE/TOOL_MOVE_FILE/TOOL_DELETE_FILE`、专用规范化器 `normalizeFileId/normalizeSearchFilesArgs/normalizeRenameFileArgs/normalizeMoveFileArgs/normalizeDeleteFileArgs`（`normalizeMoveFileArgs` 把归一后的根目录写回「根目录」以保证确认时再次校验通过）、4 个 `FILE` 域 `ToolSpec`（`search_files` 只读；`rename_file/move_file/delete_file` 写、`needConfirm`、`reversible`）、`resolveFileTargets`、`executeSearchFiles/executeRenameFile/executeMoveFile/executeDeleteFile`；`ResultCardData` 新增 `Files(files, query)`；`ActionModels.Intent` 新增 `SEARCH_FILES/RENAME_FILE/MOVE_FILE/DELETE_FILE`。
+- **提示词与规划**：`ActionPrompts` 工具规则新增文件域一行；`FEW_SHOT_EXAMPLES` 增至 6 条（示例 4 为 `search_files|query=预算`，HIGH 4 / MEDIUM 2 / LOW 1 的预算断言不变）；`ActionPlanner` 未知工具追问补充“找文件”，`clarifyQuestion` 新增四个文件意图分支；`RulePlanner` 不接管文件请求。
+- **UI**：新增 `ui/files/FilesScreens.kt`（`FilesListScreen`、`FolderRow`、`FileRow`、`EmptyFilesHint`、`fileIcon`、`fileMetaLine`、操作框/改名/移动/移入回收站对话框）；`VaultViewModel` 新增 `files/fileTrash/fileFolder` 与 `setFileFolder/importFiles/renameFileEntry/moveFileEntry/deleteFileEntry/restoreFile/searchFilesForUi`；`VaultApp` 新增 `Route.Files`、`filePickerLauncher = rememberLauncherForActivityResult(OpenMultipleDocuments())`（`launch(arrayOf("*/*"))`，调用前 `externalNotifier.onLaunch()`）、FAB 导入、`FilesListScreen` 渲染、`TrashScreen` 文件参数；`ChatScreen` 新增 `onOpenFiles/onOpenFile`、两处入口「文件」chip、`ResultCardData.Files → FilesCard`；`TrashScreen` 新增 `fileEntries/onRestoreFile` 与 `FileTrashRow`（计数、清空确认、内存提示包含文件）。
+- **测试与构建**：新增 `FileCipherTest`(6)、`FileCryptoTest`(3)、`FileSearchTest`(10)、`FileToolsTest`(16)；`ToolRegistryTest` 首个用例改为 14 个工具全集 / 11 个 `plannerVisible` / 文件域 spec 属性；`ActionPlanParserTest` 的占位工具改名 `rename_doc` 避免与真实 `rename_file` 冲突；`FakeVaultService` 新增内存文件域（`files/fileQueries/renameFileCalls/moveFileCalls/trashFileCalls`）；`testDebugUnitTest` **252/252** 通过；`assembleRelease` 成功，APK 为 versionCode 29 / versionName 1.12.0（13,718,707 字节，SHA-256 `e6cfb8d9b4f3905ba5ff16fc7c99257e6751e44d27e0f55fa2ac1b356cb54ee3`），权限清单无新增。

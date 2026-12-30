@@ -3,6 +3,7 @@ package com.vaultguard.app.core.ai.tools
 import com.vaultguard.app.core.ai.action.ActionArgs
 import com.vaultguard.app.core.ai.action.ArgValue
 import com.vaultguard.app.core.ai.action.RulePlanner
+import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.note.NoteFulltext
 import kotlinx.serialization.json.add
@@ -48,6 +49,10 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 TOOL_ADD_TO_ALBUM -> normalizeAddToAlbumArgs(args)
                 TOOL_TRASH_MEDIA -> normalizeTrashArgs(args)
                 TOOL_CREATE_ACCOUNT -> normalizeCreateAccountArgs(args)
+                TOOL_SEARCH_FILES -> normalizeSearchFilesArgs(args)
+                TOOL_RENAME_FILE -> normalizeRenameFileArgs(args)
+                TOOL_MOVE_FILE -> normalizeMoveFileArgs(args)
+                TOOL_DELETE_FILE -> normalizeDeleteFileArgs(args)
                 else -> normalizeGenericArgs(spec, args)
             }
             spec.validateArgs?.invoke(normalized)?.let { return ToolValidation.Invalid(it) }
@@ -153,6 +158,54 @@ class ToolRegistry(specs: List<ToolSpec>) {
         return args.copy(mediaIds = ids)
     }
 
+    /** 文件 ID 校验：与媒体 ID 同样的白名单字符与长度上限（UUID 等） */
+    private fun normalizeFileId(raw: String?, field: String): String {
+        val id = raw?.trim().orEmpty()
+        require(id.isNotEmpty()) { "$field 不能为空" }
+        require(id.length <= 64 && ID_PATTERN.matches(id)) { "$field 含非法 ID" }
+        return id
+    }
+
+    private fun normalizeSearchFilesArgs(args: ActionArgs): ActionArgs {
+        val query = args.query?.trim()?.takeIf { it.isNotEmpty() }
+        require(query == null || query.length <= FileSearch.MAX_QUERY) {
+            "query 不能超过 ${FileSearch.MAX_QUERY} 字"
+        }
+        val rawFolder = args.text("folder")?.trim()?.takeIf { it.isNotEmpty() }
+        require(rawFolder == null || rawFolder.length <= FileSearch.MAX_FOLDER) {
+            "folder 不能超过 ${FileSearch.MAX_FOLDER} 字"
+        }
+        val folder = rawFolder?.let { FileSearch.normalizeFolder(it) }
+        require(args.limit == null || args.limit in 1..50) { "limit 必须在 1~50 之间" }
+        val normalized = args.copy(query = query, limit = args.limit ?: 20)
+        return if (folder == null) normalized else normalized.withValue("folder", ArgValue.Text(folder))
+    }
+
+    private fun normalizeRenameFileArgs(args: ActionArgs): ActionArgs {
+        val fileId = normalizeFileId(args.text("fileId"), "fileId")
+        val rawName = args.text("newName")?.trim().orEmpty()
+        require(rawName.isNotEmpty()) { "newName 不能为空" }
+        require(rawName.length <= FileSearch.MAX_NAME) { "newName 不能超过 ${FileSearch.MAX_NAME} 字" }
+        require(FileSearch.isValidName(rawName)) { "newName 不能包含 / \\ : * ? \" < > | 等字符" }
+        return args.withValue("fileId", ArgValue.Text(fileId)).withValue("newName", ArgValue.Text(rawName))
+    }
+
+    private fun normalizeMoveFileArgs(args: ActionArgs): ActionArgs {
+        val fileId = normalizeFileId(args.text("fileId"), "fileId")
+        val rawFolder = args.text("folder")?.trim().orEmpty()
+        require(rawFolder.isNotEmpty()) { "folder 不能为空（移到根目录请写「根目录」）" }
+        require(rawFolder.length <= FileSearch.MAX_FOLDER) { "folder 不能超过 ${FileSearch.MAX_FOLDER} 字" }
+        val folder = FileSearch.normalizeFolder(rawFolder)
+        // 根目录归一为空串；参数里回写「根目录」，保证确认时再次校验仍是非空且语义不变
+        val stored = folder.ifEmpty { FileSearch.ROOT_LABEL }
+        return args.withValue("fileId", ArgValue.Text(fileId)).withValue("folder", ArgValue.Text(stored))
+    }
+
+    private fun normalizeDeleteFileArgs(args: ActionArgs): ActionArgs {
+        val ids = normalizeIds(args.items("fileIds"), "fileIds")
+        return args.withValue("fileIds", ArgValue.Items(ids))
+    }
+
     /** 新增个人信息条目：只接受从图片识别得到的字段，校验范围并补全默认标题 */
     private fun normalizeCreateAccountArgs(args: ActionArgs): ActionArgs {
         val type = when (args.itemType?.trim()?.lowercase().orEmpty().ifEmpty { "password" }) {
@@ -232,6 +285,10 @@ class ToolRegistry(specs: List<ToolSpec>) {
         const val TOOL_CREATE_NOTE = "create_note"
         const val TOOL_UPDATE_NOTE = "update_note"
         const val TOOL_DELETE_NOTE = "delete_note"
+        const val TOOL_SEARCH_FILES = "search_files"
+        const val TOOL_RENAME_FILE = "rename_file"
+        const val TOOL_MOVE_FILE = "move_file"
+        const val TOOL_DELETE_FILE = "delete_file"
 
         /** 通用参数校验默认值（与 ActionPlanParser 保持一致） */
         private const val DEFAULT_ARG_MAX_LENGTH = 60
@@ -414,6 +471,128 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     },
                     execute = { args, service -> executeDeleteNote(args, service) }
                 ),
+                // ---------------- 文件域（v1.12）：search_files / rename_file / move_file / delete_file ----------------
+                ToolSpec(
+                    name = TOOL_SEARCH_FILES,
+                    description = "按关键词或文件夹检索加密文件（只读；返回文件名、所在文件夹、类型与大小）",
+                    domain = ToolDomain.FILE,
+                    keywords = listOf("文件", "文档", "文件夹", "file"),
+                    argSchema = mapOf(
+                        "query" to ArgType.STRING,
+                        "folder" to ArgType.STRING,
+                        "limit" to ArgType.INT
+                    ),
+                    readOnly = true,
+                    needConfirm = false,
+                    guide = "- search_files|query=关键词|folder=文件夹 ：查加密文件，query 是文件名里的关键词；folder 可省略，写文件夹名只查该文件夹（含子文件夹）",
+                    argMaxLengths = mapOf("query" to FileSearch.MAX_QUERY, "folder" to FileSearch.MAX_FOLDER),
+                    argIntRanges = mapOf("limit" to 1..50),
+                    execute = { args, service -> executeSearchFiles(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_RENAME_FILE,
+                    description = "给加密文件改名（写操作，必须用户确认后执行）",
+                    domain = ToolDomain.FILE,
+                    keywords = listOf("改名", "重命名", "文件", "rename"),
+                    argSchema = mapOf(
+                        "fileId" to ArgType.STRING,
+                        "newName" to ArgType.STRING
+                    ),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- rename_file|fileId=ID|newName=新名字 ：给文件改名，fileId 只能用用户原话或文件卡片里的 ID",
+                    argMaxLengths = mapOf("fileId" to 64, "newName" to FileSearch.MAX_NAME),
+                    requiredArgs = listOf("fileId", "newName"),
+                    validateArgs = { args ->
+                        val fileId = args.text("fileId").orEmpty().trim()
+                        val newName = args.text("newName").orEmpty()
+                        when {
+                            fileId.isEmpty() -> "rename_file 缺少 fileId"
+                            !ID_PATTERN.matches(fileId) -> "fileId 含非法 ID"
+                            newName.isBlank() -> "rename_file 缺少 newName"
+                            newName.length > FileSearch.MAX_NAME -> "newName 不能超过 ${FileSearch.MAX_NAME} 字"
+                            !FileSearch.isValidName(newName) ->
+                                "newName 不能包含 / \\ : * ? \" < > | 等字符"
+                            else -> null
+                        }
+                    },
+                    resolveTargets = { args, service ->
+                        resolveFileTargets(listOfNotNull(args.text("fileId")), service)
+                    },
+                    confirmSummary = { args, targets ->
+                        val old = targets.firstOrNull()?.label ?: args.text("fileId").orEmpty()
+                        "把文件「$old」重命名为「${args.text("newName").orEmpty()}」"
+                    },
+                    execute = { args, service -> executeRenameFile(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_MOVE_FILE,
+                    description = "把加密文件移动到指定文件夹（写操作，必须用户确认后执行）",
+                    domain = ToolDomain.FILE,
+                    keywords = listOf("移动文件", "移到", "文件夹", "move"),
+                    argSchema = mapOf(
+                        "fileId" to ArgType.STRING,
+                        "folder" to ArgType.STRING
+                    ),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- move_file|fileId=ID|folder=目标文件夹 ：把文件移到指定文件夹（移到根目录写 根目录），fileId 只能用用户原话或文件卡片里的 ID",
+                    argMaxLengths = mapOf("fileId" to 64, "folder" to FileSearch.MAX_FOLDER),
+                    requiredArgs = listOf("fileId", "folder"),
+                    validateArgs = { args ->
+                        val fileId = args.text("fileId").orEmpty().trim()
+                        // folder 为 null 表示未提供；空串是 normalizeFolder 归一后的根目录
+                        val folder = args.value("folder") as? ArgValue.Text
+                        when {
+                            fileId.isEmpty() -> "move_file 缺少 fileId"
+                            !ID_PATTERN.matches(fileId) -> "fileId 含非法 ID"
+                            folder == null -> "move_file 缺少 folder（移到根目录写「根目录」）"
+                            folder.value.length > FileSearch.MAX_FOLDER -> "folder 不能超过 ${FileSearch.MAX_FOLDER} 字"
+                            else -> null
+                        }
+                    },
+                    resolveTargets = { args, service ->
+                        resolveFileTargets(listOfNotNull(args.text("fileId")), service)
+                    },
+                    confirmSummary = { args, targets ->
+                        val label = targets.firstOrNull()?.label ?: args.text("fileId").orEmpty()
+                        "把文件「$label」移动到「${FileSearch.folderLabel(args.text("folder").orEmpty())}」"
+                    },
+                    execute = { args, service -> executeMoveFile(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_DELETE_FILE,
+                    description = "把加密文件移入回收站（写操作，必须用户确认后执行，可恢复）",
+                    domain = ToolDomain.FILE,
+                    keywords = listOf("删除文件", "清理文件", "移入回收站", "file"),
+                    argSchema = mapOf("fileIds" to ArgType.STRING_LIST),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- delete_file|fileIds=ID1,ID2 ：把用户指定 ID 的文件移入回收站（可恢复）",
+                    argListItemMax = mapOf("fileIds" to 64),
+                    argListMaxSize = mapOf("fileIds" to 50),
+                    requiredArgs = listOf("fileIds"),
+                    validateArgs = { args ->
+                        val ids = args.items("fileIds").orEmpty()
+                        when {
+                            ids.isEmpty() -> "delete_file 缺少 fileIds"
+                            ids.size > 50 -> "fileIds 一次最多 50 个"
+                            ids.any { it.isBlank() || it.length > 64 || !ID_PATTERN.matches(it) } ->
+                                "fileIds 含非法 ID"
+                            else -> null
+                        }
+                    },
+                    resolveTargets = { args, service ->
+                        resolveFileTargets(args.items("fileIds").orEmpty(), service)
+                    },
+                    confirmSummary = { _, targets ->
+                        "把 ${targets.size} 个文件移入回收站（可恢复）：${formatTargets(targets)}"
+                    },
+                    execute = { args, service -> executeDeleteFile(args, service) }
+                ),
                 // 以下两个工具只由结果卡/确认卡触发，不在规划阶段暴露给模型
                 ToolSpec(
                     name = TOOL_ADD_TO_ALBUM,
@@ -545,6 +724,14 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 args.tags?.let { add("标签「${it.joinToString("、")}」") }
             }.joinToString("、").ifEmpty { "内容" }
             return "修改笔记「$label」的$changes"
+        }
+
+        /** 文件类写操作的目标解析：按 fileId / fileIds 查询文件名，查不到时回退为 ID */
+        private suspend fun resolveFileTargets(ids: List<String>, service: VaultService): List<ToolTarget> {
+            if (ids.isEmpty()) return emptyList()
+            val cards = runCatching { service.fileCards(ids) }.getOrDefault(emptyList())
+            val nameById = cards.associate { it.id to it.name }
+            return ids.map { ToolTarget(it, nameById[it] ?: it) }
         }
 
         /** 确认卡文案：只展示类型、标题与「是否填写」，绝不显示密码/完整卡号/完整证件号 */
@@ -777,6 +964,115 @@ class ToolRegistry(specs: List<ToolSpec>) {
             return ToolExecution(
                 modelView = buildJsonObject {
                     put("tool", TOOL_DELETE_NOTE)
+                    put("trashed", result.changed)
+                    putJsonArray("missingIds") { result.missingIds.forEach { add(it) } }
+                }.toString(),
+                card = ResultCardData.WriteDone(summary, ids, result.changed),
+                text = text
+            )
+        }
+
+        private suspend fun executeSearchFiles(args: ActionArgs, service: VaultService): ToolExecution {
+            val query = FileQuery(
+                query = args.query?.trim()?.takeIf { it.isNotEmpty() },
+                folder = args.text("folder")?.trim()?.takeIf { it.isNotEmpty() },
+                limit = (args.limit ?: 20).coerceIn(1, 50)
+            )
+            val items = service.searchFiles(query)
+            val modelView = buildJsonObject {
+                put("tool", TOOL_SEARCH_FILES)
+                put("count", items.size)
+                putJsonArray("items") {
+                    items.forEach { file ->
+                        addJsonObject {
+                            put("id", file.id)
+                            put("name", file.name)
+                            if (file.folder.isNotBlank()) put("folder", file.folder)
+                            put("type", FileSearch.typeLabel(file.name, file.mime))
+                            put("size", file.size)
+                            put("updatedAt", file.updatedAt)
+                        }
+                    }
+                }
+            }.toString()
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.Files(items, query),
+                text = if (items.isEmpty()) {
+                    "没有找到匹配的文件。可以换个关键词或文件夹，或到「加密文件」手动查看。"
+                } else {
+                    "找到 ${items.size} 个匹配的文件，见下方卡片。"
+                }
+            )
+        }
+
+        private suspend fun executeRenameFile(args: ActionArgs, service: VaultService): ToolExecution {
+            val id = args.text("fileId").orEmpty()
+            val newName = args.text("newName").orEmpty()
+            val updated = service.renameFile(id, newName)
+            val modelView = buildJsonObject {
+                put("tool", TOOL_RENAME_FILE)
+                put("fileId", id)
+                put("updated", if (updated != null) 1 else 0)
+                if (updated != null) put("name", updated.name)
+            }.toString()
+            if (updated == null) {
+                val message = "没有找到要改名的文件（可能已删除或移入回收站）"
+                return ToolExecution(
+                    modelView = modelView,
+                    card = ResultCardData.WriteDone(message, emptyList(), 0),
+                    text = message
+                )
+            }
+            val summary = "已把文件重命名为「${updated.name}」（已加密）"
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.WriteDone(summary, listOf(updated.id), 1),
+                text = summary
+            )
+        }
+
+        private suspend fun executeMoveFile(args: ActionArgs, service: VaultService): ToolExecution {
+            val id = args.text("fileId").orEmpty()
+            val folder = args.text("folder").orEmpty()
+            val updated = service.moveFile(id, folder)
+            val modelView = buildJsonObject {
+                put("tool", TOOL_MOVE_FILE)
+                put("fileId", id)
+                put("moved", if (updated != null) 1 else 0)
+                if (updated != null) {
+                    put("name", updated.name)
+                    put("folder", if (updated.folder.isBlank()) FileSearch.ROOT_LABEL else updated.folder)
+                }
+            }.toString()
+            if (updated == null) {
+                val message = "没有找到要移动的文件（可能已删除或移入回收站）"
+                return ToolExecution(
+                    modelView = modelView,
+                    card = ResultCardData.WriteDone(message, emptyList(), 0),
+                    text = message
+                )
+            }
+            val summary = "已把文件「${updated.name}」移动到「${FileSearch.folderLabel(updated.folder)}」（已加密）"
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.WriteDone(summary, listOf(updated.id), 1),
+                text = summary
+            )
+        }
+
+        private suspend fun executeDeleteFile(args: ActionArgs, service: VaultService): ToolExecution {
+            val ids = args.items("fileIds").orEmpty()
+            val result = service.trashFiles(ids)
+            val summary = "已把 ${result.changed} 个文件移入回收站（可恢复）"
+            val text = if (result.missingIds.isEmpty()) {
+                summary
+            } else {
+                "$summary（${result.missingIds.size} 个未找到或已删除）"
+            }
+            return ToolExecution(
+                modelView = buildJsonObject {
+                    put("tool", TOOL_DELETE_FILE)
                     put("trashed", result.changed)
                     putJsonArray("missingIds") { result.missingIds.forEach { add(it) } }
                 }.toString(),

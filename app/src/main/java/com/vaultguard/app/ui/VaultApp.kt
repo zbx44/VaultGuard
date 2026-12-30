@@ -69,6 +69,7 @@ import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.ExternalLaunchNotifier
 import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
+import com.vaultguard.app.ui.files.FilesListScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.DuplicateScreen
 import com.vaultguard.app.ui.media.MediaGalleryScreen
@@ -96,6 +97,7 @@ private sealed interface Route {
     data object List : Route
     data object Notes : Route
     data class NoteEditor(val id: String?) : Route
+    data object Files : Route
     data object Media : Route
     data object PickAlbum : Route
     data class MediaViewer(val index: Int) : Route
@@ -117,7 +119,7 @@ private sealed interface Route {
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Notes, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
+    Route.List, Route.Notes, Route.Files, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
     Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
     Route.AuditLog -> Route.Settings
     is Route.MediaViewer, Route.Duplicates -> Route.Media
@@ -133,6 +135,7 @@ private fun Route.title(): String = when (this) {
     Route.List -> "个人信息"
     Route.Notes -> "笔记"
     is Route.NoteEditor -> if (id == null) "新建笔记" else "编辑笔记"
+    Route.Files -> "加密文件"
     Route.Media -> "加密相册"
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
@@ -240,6 +243,12 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     val externalNotifier = remember(viewModel) {
         ExternalLaunchNotifier { viewModel.onExternalLauncherStarted() }
     }
+    // 文件页通过系统文件选择器（SAF）导入已有文件，可多选；只复制密文，不需要额外存储权限
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importFiles(activity, uris)
+    }
     CompositionLocalProvider(LocalExternalLaunchNotifier provides externalNotifier) {
     Scaffold(
         containerColor = when (route) {
@@ -279,13 +288,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         }
                     },
                     actions = {
-                        if (route == Route.Home || route == Route.List || route == Route.Notes) {
+                        if (route == Route.Home || route == Route.List || route == Route.Notes || route == Route.Files) {
                             IconButton(onClick = { route = Route.Settings }) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "设置")
                             }
                         }
                         // 主页与列表页的立即锁定都放在顶栏，避免悬浮按钮遮挡聊天输入框/发送按钮
-                        if (route == Route.Home || route == Route.List || route == Route.Notes) {
+                        if (route == Route.Home || route == Route.List || route == Route.Notes || route == Route.Files) {
                             IconButton(onClick = { viewModel.lock() }) {
                                 Icon(Icons.Rounded.Lock, contentDescription = "立即锁定")
                             }
@@ -314,6 +323,18 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新建笔记")
+                }
+                Route.Files -> FloatingActionButton(
+                    onClick = {
+                        externalNotifier.onLaunch()
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "导入文件")
                 }
                 else -> Unit
             }
@@ -370,6 +391,14 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onOpenItems = { route = Route.List },
                     onOpenNotes = { route = Route.Notes },
                     onOpenNote = { id -> route = Route.NoteEditor(id) },
+                    onOpenFiles = {
+                        viewModel.setFileFolder("")
+                        route = Route.Files
+                    },
+                    onOpenFile = { file ->
+                        viewModel.setFileFolder(file.folder)
+                        route = Route.Files
+                    },
                     onOpenMediaGallery = { route = Route.Media },
                     onOpenVideos = { route = Route.Video },
                     onOpenTrash = { route = Route.Trash },
@@ -418,6 +447,21 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     },
                     onDelete = { id -> viewModel.deleteNote(id) { route = Route.Notes } },
                     onBack = { route = Route.Notes }
+                )
+
+                Route.Files -> FilesListScreen(
+                    files = state.files,
+                    currentFolder = state.fileFolder,
+                    busy = state.busy,
+                    onOpenFolder = { folder -> viewModel.setFileFolder(folder) },
+                    onImport = {
+                        externalNotifier.onLaunch()
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRename = { meta, name -> viewModel.renameFileEntry(meta.id, name) },
+                    onMove = { meta, folder -> viewModel.moveFileEntry(meta.id, folder) },
+                    onDelete = { meta -> viewModel.deleteFileEntry(meta.id) },
+                    onSearch = { query -> viewModel.searchFilesForUi(query) }
                 )
 
                 Route.Media -> MediaGalleryScreen(
@@ -616,7 +660,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onRestore = { entry -> viewModel.restoreTrashEntry(entry) },
                     onEmpty = { viewModel.emptyTrash() },
                     noteEntries = state.noteTrash,
-                    onRestoreNote = { meta -> viewModel.restoreNote(meta) }
+                    onRestoreNote = { meta -> viewModel.restoreNote(meta) },
+                    fileEntries = state.fileTrash,
+                    onRestoreFile = { meta -> viewModel.restoreFile(meta) }
                 )
 
                 Route.UcImport -> UcImportScreen(

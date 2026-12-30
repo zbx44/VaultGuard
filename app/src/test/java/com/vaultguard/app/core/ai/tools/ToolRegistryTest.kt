@@ -23,18 +23,20 @@ class ToolRegistryTest {
     }
 
     @Test
-    fun defaultRegistryRegistersAllToolsIncludingNotesAndPlannerExposesReadAndWriteTools() {
+    fun defaultRegistryRegistersAllToolsIncludingNotesFilesAndPlannerExposesReadAndWriteTools() {
         assertEquals(
             setOf(
                 "search_accounts", "search_media", "update_tags", "add_to_album", "trash_media", "create_account",
-                "search_notes", "create_note", "update_note", "delete_note"
+                "search_notes", "create_note", "update_note", "delete_note",
+                "search_files", "rename_file", "move_file", "delete_file"
             ),
             registry.all().map { it.name }.toSet()
         )
         assertEquals(
             setOf(
                 "search_accounts", "search_media", "update_tags",
-                "search_notes", "create_note", "update_note", "delete_note"
+                "search_notes", "create_note", "update_note", "delete_note",
+                "search_files", "rename_file", "move_file", "delete_file"
             ),
             registry.plannerVisible().map { it.name }.toSet()
         )
@@ -59,6 +61,21 @@ class ToolRegistryTest {
         for (name in listOf(ToolRegistry.TOOL_CREATE_NOTE, ToolRegistry.TOOL_UPDATE_NOTE, ToolRegistry.TOOL_DELETE_NOTE)) {
             val spec = registry.spec(name)!!
             assertEquals(ToolDomain.NOTE, spec.domain)
+            assertFalse(spec.readOnly)
+            assertTrue(spec.needConfirm)
+            assertTrue(spec.reversible)
+            assertTrue(spec.plannerVisible)
+        }
+
+        // 文件域：search_files 只读；rename/move/delete 写操作必须确认且可恢复（删除进回收站）
+        val searchFiles = registry.spec(ToolRegistry.TOOL_SEARCH_FILES)!!
+        assertEquals(ToolDomain.FILE, searchFiles.domain)
+        assertTrue(searchFiles.readOnly)
+        assertFalse(searchFiles.needConfirm)
+        assertTrue(searchFiles.plannerVisible)
+        for (name in listOf(ToolRegistry.TOOL_RENAME_FILE, ToolRegistry.TOOL_MOVE_FILE, ToolRegistry.TOOL_DELETE_FILE)) {
+            val spec = registry.spec(name)!!
+            assertEquals(ToolDomain.FILE, spec.domain)
             assertFalse(spec.readOnly)
             assertTrue(spec.needConfirm)
             assertTrue(spec.reversible)

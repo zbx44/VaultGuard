@@ -1,13 +1,16 @@
 package com.vaultguard.app.core.storage
 
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.vaultguard.app.core.ai.AiSelfCheckProfile
 import com.vaultguard.app.core.ai.chat.ChatHistoryFile
 import com.vaultguard.app.core.ai.chat.StoredChatMessage
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.ai.tools.AuditFile
+import com.vaultguard.app.core.ai.tools.FileSummary
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.tools.VideoFrame
 import com.vaultguard.app.core.ai.video.VideoIndexCipher
@@ -23,12 +26,19 @@ import com.vaultguard.app.core.crypto.VideoCrypto
 import com.vaultguard.app.core.crypto.fromBase64
 import com.vaultguard.app.core.crypto.toBase64
 import com.vaultguard.app.core.crypto.wipe
+import com.vaultguard.app.core.file.FileCipher
+import com.vaultguard.app.core.file.FileCrypto
+import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.media.DuplicateFinder
 import com.vaultguard.app.core.media.DuplicateGroupIds
 import com.vaultguard.app.core.media.ImageDigest
 import com.vaultguard.app.core.media.ImageFingerprint
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.media.VideoDataSource
+import com.vaultguard.app.core.model.FileEntry
+import com.vaultguard.app.core.model.FileFulltextIndex
+import com.vaultguard.app.core.model.FileIndex
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaIndex
 import com.vaultguard.app.core.model.MediaKind
@@ -100,6 +110,13 @@ data class NoteSaveOutcome(
     val added: Int,
     val failed: Int,
     val removed: Int
+)
+
+/** 批量加密文件的结果：added 成功数量；insufficientSpace 因剩余空间不足跳过；failed 读取/写入失败 */
+data class FileImportOutcome(
+    val added: Int,
+    val failed: Int,
+    val insufficientSpace: Int = 0
 )
 
 /** 批量加密视频的结果；区分 MediaStore 与文件选择器来源，便于各自走对应的删除流程 */
@@ -408,7 +425,10 @@ class VaultRepository(
         val noteTrashIds = runCatching { loadNoteIndex(vmk).notes.filter { it.isTrashed }.map { it.id } }
             .getOrDefault(emptyList())
         val removedNotes = purgeTrashedNotes(vmk, noteTrashIds)
-        return targets.size + removedNotes
+        val fileTrashIds = runCatching { loadFileIndex(vmk).files.filter { it.isTrashed }.map { it.id } }
+            .getOrDefault(emptyList())
+        val removedFiles = purgeTrashedFiles(vmk, fileTrashIds)
+        return targets.size + removedNotes + removedFiles
     }
 
     /** 加密相册里的图片（不含视频，也不含条目图片备注） */
@@ -1253,6 +1273,331 @@ class VaultRepository(
         }.isSuccess
     }
 
+    // ---------------- 加密文件（vault/files/<id>.enc + files-index + index/files-fulltext.enc.json） ----------------
+    // 文件是 v1.12 新增的资产域：内容按 SYV1 分块密文存放（AAD 用 "file:" 命名空间隔离），
+    // 文件名 / 文件夹 / 类型 / 大小只保存在加密清单里；全文倒排索引可重建；内存缓存通过 DomainMemory 统一清空。
+
+    private var fileIndexCache: FileIndex? = null
+    private var fileFulltextCache: FileFulltextIndex? = null
+
+    private val filesDir: File get() = File(store.rootDir, "files")
+    private val filesIndexFile: File get() = File(filesDir, FILES_INDEX_FILE_NAME)
+    private val fileFulltextFile: File get() = File(store.rootDir, "index/files-fulltext.enc.json")
+
+    private fun fileCipherFile(id: String): File {
+        val safe = id.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "_" }
+        return File(filesDir, "$safe.enc")
+    }
+
+    private fun readFileIndexFile(vmk: ByteArray): FileIndex? {
+        val file = filesIndexFile
+        if (!file.exists()) return null
+        return runCatching { FileCipher.openIndex(vmk, file.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    private fun writeFileIndexFile(vmk: ByteArray, index: FileIndex) {
+        writeAtomicText(filesIndexFile, FileCipher.sealIndex(vmk, index))
+    }
+
+    private fun loadFileIndex(vmk: ByteArray): FileIndex {
+        fileIndexCache?.let { return it }
+        val fromDisk = readFileIndexFile(vmk)
+        if (fromDisk != null) {
+            fileIndexCache = fromDisk
+            return fromDisk
+        }
+        // 清单是文件名的唯一来源且随备份导出；缺失或损坏时无法从密文反推名称，按空清单处理（不覆盖磁盘，便于重新导入备份）
+        val empty = FileIndex()
+        fileIndexCache = empty
+        return empty
+    }
+
+    private fun withFileMeta(index: FileIndex, meta: FileMeta): FileIndex =
+        FileIndex((index.files.filterNot { it.id == meta.id } + meta).sortedByDescending { it.updatedAt })
+
+    private fun loadFileFulltext(vmk: ByteArray, index: FileIndex): FileFulltextIndex {
+        fileFulltextCache?.let { if (it.version == FileSearch.INDEX_VERSION) return it }
+        val fromDisk = runCatching {
+            val file = fileFulltextFile
+            if (!file.exists()) null else FileCipher.openFulltext(vmk, file.readText(Charsets.UTF_8))
+        }.getOrNull()
+        if (fromDisk != null && fromDisk.version == FileSearch.INDEX_VERSION) {
+            fileFulltextCache = fromDisk
+            return fromDisk
+        }
+        val rebuilt = FileSearch.build(index.files.filterNot { it.isTrashed })
+        fileFulltextCache = rebuilt
+        runCatching { writeAtomicText(fileFulltextFile, FileCipher.sealFulltext(vmk, rebuilt)) }
+        return rebuilt
+    }
+
+    private fun persistFileMeta(vmk: ByteArray, index: FileIndex, fulltext: FileFulltextIndex) {
+        writeFileIndexFile(vmk, index)
+        fileIndexCache = index
+        writeAtomicText(fileFulltextFile, FileCipher.sealFulltext(vmk, fulltext))
+        fileFulltextCache = fulltext
+    }
+
+    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            }
+        }.getOrNull()
+
+    private fun querySize(resolver: ContentResolver, uri: Uri): Long? =
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+            }
+        }.getOrNull()
+
+    /**
+     * 通过系统文件选择器导入已有文件：逐个流式加密到 vault/files/<id>.enc（先写 .tmp 再 rename），
+     * 只读取并复制为密文，不删除也不修改原文件；单个失败不中断批量，空间不足 / 过大单独计数。
+     */
+    suspend fun importFilesFromUris(
+        context: Context,
+        uris: List<Uri>,
+        folder: String = "",
+        onProgress: (index: Int, total: Int, name: String) -> Unit = { _, _, _ -> }
+    ): FileImportOutcome = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext FileImportOutcome(0, 0)
+        val vmk = requireSession().masterKey
+        val cleanFolder = FileSearch.normalizeFolder(folder)
+        val resolver = context.contentResolver
+        var added = 0
+        var failed = 0
+        var insufficientSpace = 0
+        var dirty = false
+        var workingIndex = loadFileIndex(vmk)
+        var fulltext = loadFileFulltext(vmk, workingIndex)
+        uris.forEachIndexed { index, uri ->
+            ensureActive()
+            val display = queryDisplayName(resolver, uri)
+            val name = FileSearch.sanitizeName(display.orEmpty()).ifEmpty { FileSearch.UNTITLED }
+            onProgress(index, uris.size, name)
+            val declaredSize = querySize(resolver, uri) ?: 0L
+            if (declaredSize > MAX_FILE_BYTES) {
+                failed++
+                return@forEachIndexed
+            }
+            if (declaredSize > 0 && filesDir.usableSpace < declaredSize + FILE_SPACE_MARGIN) {
+                insufficientSpace++
+                return@forEachIndexed
+            }
+            val id = UUID.randomUUID().toString()
+            val dir = filesDir.apply { mkdirs() }
+            val target = fileCipherFile(id)
+            val tmp = File(dir, "${target.name}.tmp")
+            val mime = runCatching { resolver.getType(uri) }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            try {
+                val meta = resolver.openInputStream(uri)?.use { input ->
+                    FileCrypto.encryptToFile(vmk, id, input, tmp)
+                } ?: error("无法读取所选文件")
+                if (meta.plaintextSize > MAX_FILE_BYTES) {
+                    runCatching { tmp.delete() }
+                    failed++
+                    return@forEachIndexed
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                val now = System.currentTimeMillis()
+                val entry = FileEntry(
+                    id = id,
+                    name = name,
+                    folder = cleanFolder,
+                    mime = mime,
+                    size = meta.plaintextSize,
+                    addedAt = now,
+                    updatedAt = now
+                )
+                workingIndex = withFileMeta(workingIndex, entry.toMeta())
+                fulltext = FileSearch.upsert(fulltext, entry.toMeta(), now)
+                added++
+                dirty = true
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                runCatching { tmp.delete() }
+                runCatching { target.delete() }
+                failed++
+            }
+        }
+        if (dirty) persistFileMeta(vmk, workingIndex, fulltext)
+        FileImportOutcome(added, failed, insufficientSpace)
+    }
+
+    /** 当前有效文件元数据（按更新时间倒序） */
+    suspend fun fileMetas(): List<FileMeta> = withContext(Dispatchers.IO) {
+        loadFileIndex(requireSession().masterKey).files.filterNot { it.isTrashed }
+            .sortedByDescending { it.updatedAt }
+    }
+
+    /** 回收站里的文件元数据（按移入时间倒序） */
+    suspend fun fileTrashMetas(): List<FileMeta> = withContext(Dispatchers.IO) {
+        loadFileIndex(requireSession().masterKey).files.filter { it.isTrashed }
+            .sortedByDescending { it.deletedAt }
+    }
+
+    /** 按 ID 读取有效文件元数据（保持传入顺序，跳过回收站 / 不存在的） */
+    suspend fun fileMetaByIds(ids: List<String>): List<FileMeta> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val active = loadFileIndex(requireSession().masterKey).files
+            .filterNot { it.isTrashed }.associateBy { it.id }
+        ids.mapNotNull { active[it] }
+    }
+
+    /**
+     * 文件检索（search_files 工具与界面共用）：
+     * - query 为空时按更新时间倒序列出（可配合 folder 过滤）；query 非空时走加密全文倒排索引，
+     *   按命中权重降序、同分按更新时间降序返回；
+     * - folder 非空时只返回该文件夹及其子文件夹内的文件；只返回有效文件，不泄露任何路径 / 密文信息。
+     */
+    suspend fun searchFiles(query: String?, folder: String?, limit: Int): List<FileSummary> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val index = loadFileIndex(vmk)
+        val active = index.files.filterNot { it.isTrashed }
+        if (active.isEmpty()) return@withContext emptyList()
+        val cleanFolder = folder?.let { FileSearch.normalizeFolder(it) }.orEmpty()
+        val filtered = if (cleanFolder.isEmpty()) active else active.filter { FileSearch.inFolder(it.folder, cleanFolder) }
+        if (filtered.isEmpty()) return@withContext emptyList()
+        val take = limit.coerceIn(1, 50)
+        val cleanQuery = query?.trim()?.takeIf { it.isNotEmpty() }
+        val metas = if (cleanQuery == null) {
+            filtered.sortedByDescending { it.updatedAt }.take(take)
+        } else {
+            val byId = filtered.associateBy { it.id }
+            FileSearch.search(loadFileFulltext(vmk, index), cleanQuery).asSequence()
+                .filter { it.fileId in byId }
+                .sortedWith(
+                    compareByDescending<FileSearch.Hit> { it.score }
+                        .thenByDescending { byId[it.fileId]?.updatedAt ?: 0L }
+                        .thenBy { it.fileId }
+                )
+                .take(take)
+                .mapNotNull { byId[it.fileId] }
+                .toList()
+        }
+        metas.map { FileSummary(it.id, it.name, it.folder, it.mime, it.size, it.updatedAt) }
+    }
+
+    /** 文件改名（写操作；找不到或在回收站返回 null）；只改加密清单与倒排索引，不动文件密文 */
+    suspend fun renameFile(id: String, name: String): FileMeta? = withContext(Dispatchers.IO) {
+        val clean = FileSearch.sanitizeName(name)
+        if (clean.isEmpty()) return@withContext null
+        val vmk = requireSession().masterKey
+        val index = loadFileIndex(vmk)
+        val meta = index.files.firstOrNull { it.id == id && !it.isTrashed } ?: return@withContext null
+        val now = System.currentTimeMillis()
+        val updated = meta.copy(name = clean, updatedAt = now)
+        val nextIndex = withFileMeta(index, updated)
+        val fulltext = FileSearch.upsert(loadFileFulltext(vmk, index), updated, now)
+        persistFileMeta(vmk, nextIndex, fulltext)
+        updated
+    }
+
+    /** 文件移动（写操作；folder 为空表示根目录；找不到或在回收站返回 null） */
+    suspend fun moveFile(id: String, folder: String): FileMeta? = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val index = loadFileIndex(vmk)
+        val meta = index.files.firstOrNull { it.id == id && !it.isTrashed } ?: return@withContext null
+        val now = System.currentTimeMillis()
+        val updated = meta.copy(folder = FileSearch.normalizeFolder(folder), updatedAt = now)
+        val nextIndex = withFileMeta(index, updated)
+        val fulltext = FileSearch.upsert(loadFileFulltext(vmk, index), updated, now)
+        persistFileMeta(vmk, nextIndex, fulltext)
+        updated
+    }
+
+    /** 文件移入回收站（可恢复）；返回受影响数量 */
+    suspend fun trashFiles(ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val vmk = requireSession().masterKey
+        val index = loadFileIndex(vmk)
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
+        var workingIndex = index
+        var fulltext = loadFileFulltext(vmk, index)
+        var changed = 0
+        for (meta in index.files) {
+            if (meta.id !in idSet || meta.isTrashed) continue
+            val trashed = meta.copy(deletedAt = now)
+            workingIndex = withFileMeta(workingIndex, trashed)
+            fulltext = FileSearch.remove(fulltext, meta.id, now)
+            changed++
+        }
+        if (changed > 0) persistFileMeta(vmk, workingIndex, fulltext)
+        changed
+    }
+
+    /** 从回收站恢复文件（重新加入全文索引）；返回受影响数量 */
+    suspend fun restoreFiles(ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val vmk = requireSession().masterKey
+        val index = loadFileIndex(vmk)
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
+        var workingIndex = index
+        var fulltext = loadFileFulltext(vmk, index)
+        var changed = 0
+        for (meta in index.files) {
+            if (meta.id !in idSet || !meta.isTrashed) continue
+            val restored = meta.copy(deletedAt = 0L)
+            workingIndex = withFileMeta(workingIndex, restored)
+            fulltext = FileSearch.upsert(fulltext, restored, now)
+            changed++
+        }
+        if (changed > 0) persistFileMeta(vmk, workingIndex, fulltext)
+        changed
+    }
+
+    /** 永久删除回收站中的文件密文并清理清单 / 索引；返回删除数量 */
+    private suspend fun purgeTrashedFiles(vmk: ByteArray, ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val index = loadFileIndex(vmk)
+        val idSet = ids.toSet()
+        val targets = index.files.filter { it.id in idSet && it.isTrashed }
+        if (targets.isEmpty()) return@withContext 0
+        var workingIndex = index
+        var fulltext = loadFileFulltext(vmk, index)
+        for (meta in targets) {
+            runCatching { fileCipherFile(meta.id).delete() }
+            workingIndex = FileIndex(workingIndex.files.filterNot { it.id == meta.id })
+            fulltext = FileSearch.remove(fulltext, meta.id)
+        }
+        persistFileMeta(vmk, workingIndex, fulltext)
+        targets.size
+    }
+
+    /** 备份用：收集有效文件的密文与只含有效项的清单密文（清单是文件名的唯一来源，必须随备份导出） */
+    private fun collectBackupFileData(vmk: ByteArray): Pair<List<File>, String?> {
+        val index = runCatching { loadFileIndex(vmk) }.getOrNull() ?: return emptyList<File>() to null
+        val present = index.files.filterNot { it.isTrashed }.filter { fileCipherFile(it.id).exists() }
+        if (present.isEmpty()) return emptyList<File>() to null
+        val manifest = runCatching { FileCipher.sealIndex(vmk, FileIndex(present)) }.getOrNull()
+            ?: return emptyList<File>() to null
+        return present.map { fileCipherFile(it.id) } to manifest
+    }
+
+    /** 导入备份时把解出的文件密文 / 清单放回 vault/files/（文件名白名单校验防路径穿越） */
+    private suspend fun restoreFileFile(source: File): Boolean = withContext(Dispatchers.IO) {
+        val name = source.name
+        if (!NOTE_FILE_NAME.matches(name)) return@withContext false
+        val allowed = name == FILES_INDEX_FILE_NAME || FILE_CIPHER_NAME.matches(name)
+        if (!allowed) return@withContext false
+        val dir = filesDir.apply { mkdirs() }
+        val target = File(dir, name)
+        runCatching {
+            source.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        }.isSuccess
+    }
+
     // ---------------- 审计（VMK 加密的独立文件 vault/audit.enc.json） ----------------
 
     private val auditFile: File get() = File(store.rootDir, "audit.enc.json")
@@ -1581,7 +1926,10 @@ class VaultRepository(
         val entries = readMediaIndex(file, vmk).entries.filter { !it.isTrashed }
         val mediaBytes = entries.sumOf { it.size }
         val noteFiles = collectBackupNoteFiles(vmk)
-        if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT && noteFiles.isEmpty()) {
+        val (fileFiles, fileManifest) = collectBackupFileData(vmk)
+        if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT &&
+            noteFiles.isEmpty() && fileFiles.isEmpty()
+        ) {
             val archives = entries.mapNotNull { entry ->
                 mediaStore.read(entry.id)?.let { SealedMediaArchive(entry.id, it.toBase64()) }
             }
@@ -1593,7 +1941,14 @@ class VaultRepository(
                     mediaStore.fileFor(entry.id, ".thumb").takeIf { it.exists() }
                 )
             }
-            BackupPayload(VaultFile.toJson(file.copy(mediaArchives = null)), files, noteFiles, asZip = true)
+            BackupPayload(
+                vaultJson = VaultFile.toJson(file.copy(mediaArchives = null)),
+                mediaFiles = files,
+                noteFiles = noteFiles,
+                fileFiles = fileFiles,
+                fileManifest = fileManifest,
+                asZip = true
+            )
         }
     }
 
@@ -1650,6 +2005,8 @@ class VaultRepository(
             runCatching { File(store.rootDir, "index").deleteRecursively() }
             // 笔记目录（含元数据索引）整体替换：旧笔记密文不能与新主密钥混用
             runCatching { notesDir.deleteRecursively() }
+            // 文件目录（含加密清单）整体替换：旧文件密文不能与新主密钥混用
+            runCatching { filesDir.deleteRecursively() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {
@@ -1663,6 +2020,9 @@ class VaultRepository(
                     }
                     File(tmpDir, ExportImportService.NOTES_SUBDIR).listFiles()?.forEach { file ->
                         runCatching { restoreNoteFile(file) }
+                    }
+                    File(tmpDir, ExportImportService.FILES_SUBDIR).listFiles()?.forEach { file ->
+                        runCatching { restoreFileFile(file) }
                     }
                 }
             }
@@ -1690,6 +2050,10 @@ class VaultRepository(
             noteIndexCache = null
             noteCache.clear()
             noteFulltextCache = null
+        }
+        domainMemory.register("files") {
+            fileIndexCache = null
+            fileFulltextCache = null
         }
     }
 
@@ -1729,6 +2093,18 @@ class VaultRepository(
 
         /** 备份导入时笔记密文的文件名白名单（UUID.enc.json / notes-index.enc.json） */
         private val NOTE_FILE_NAME = Regex("[A-Za-z0-9._-]{1,96}")
+
+        /** 文件加密清单文件名（与文件密文同目录：vault/files/files-index.enc.json） */
+        private const val FILES_INDEX_FILE_NAME = "files-index.enc.json"
+
+        /** 文件密文的文件名格式（UUID.enc） */
+        private val FILE_CIPHER_NAME = Regex("[A-Za-z0-9_-]{1,64}\\.enc")
+
+        /** 单个文件最大允许导入 2 GiB（防止一次导入耗尽手机存储） */
+        private const val MAX_FILE_BYTES = 2L * 1024 * 1024 * 1024
+
+        /** 导入文件时的空间安全余量（加密头部与临时文件开销） */
+        private const val FILE_SPACE_MARGIN = 32L * 1024 * 1024
 
         /** m3u8 播放列表最大读取字节 */
         private const val MAX_M3U8_BYTES = 2 * 1024 * 1024

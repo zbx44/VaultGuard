@@ -148,6 +148,43 @@ data class NoteUpdate(
     val missingIds: List<String> = emptyList()
 )
 
+// ---------------- 文件域（v1.12） ----------------
+
+/** 文件检索条件；query / folder 为空表示不过滤；folder 非空时只查该文件夹（含子文件夹） */
+data class FileQuery(
+    val query: String? = null,
+    val folder: String? = null,
+    val limit: Int = 20
+)
+
+/** 文件摘要（给 AI 模型视图与结果卡片；不含任何本机路径 / 密文信息） */
+data class FileSummary(
+    val id: String,
+    val name: String,
+    /** 虚拟文件夹路径（"" 表示根目录） */
+    val folder: String = "",
+    val mime: String = "",
+    val size: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/** 文件详情（确认卡目标解析 / 改名 / 移动回执使用） */
+data class FileCard(
+    val id: String,
+    val name: String,
+    val folder: String = "",
+    val mime: String = "",
+    val size: Long = 0L,
+    val addedAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/** 文件批量写操作结果：changed 为实际受影响数量，missingIds 为找不到或不允许操作的 ID */
+data class FileUpdate(
+    val changed: Int,
+    val missingIds: List<String> = emptyList()
+)
+
 /**
  * 领域门面：UI 与 AI 工具共用，AI 工具只能通过本接口读写保险箱，
  * 不接触文件路径、密钥、加密参数。
@@ -192,4 +229,21 @@ interface VaultService {
 
     /** 把笔记移入回收站（写操作，必须先经确认卡确认，可恢复） */
     suspend fun trashNotes(ids: List<String>): NoteUpdate = NoteUpdate(changed = 0, missingIds = ids)
+
+    // ---------------- 文件域（v1.12；默认实现便于测试用 fake 只覆盖所需方法） ----------------
+
+    /** 文件检索（只读；按文件名 / 文件夹 / 类型检索） */
+    suspend fun searchFiles(query: FileQuery): List<FileSummary> = emptyList()
+
+    /** 按 ID 取文件详情（确认卡目标解析 / 改名 / 移动前查询） */
+    suspend fun fileCards(ids: List<String>): List<FileCard> = emptyList()
+
+    /** 给文件改名（写操作，必须先经确认卡确认）；找不到或已移入回收站返回 null */
+    suspend fun renameFile(id: String, name: String): FileCard? = null
+
+    /** 把文件移动到指定虚拟文件夹（写操作，必须先经确认卡确认；folder 为空表示根目录）；找不到返回 null */
+    suspend fun moveFile(id: String, folder: String): FileCard? = null
+
+    /** 把文件移入回收站（写操作，必须先经确认卡确认，可恢复） */
+    suspend fun trashFiles(ids: List<String>): FileUpdate = FileUpdate(changed = 0, missingIds = ids)
 }

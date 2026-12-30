@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
@@ -85,11 +86,13 @@ import java.io.File
 import java.util.UUID
 import com.vaultguard.app.core.ai.chat.ChatTurnKind
 import com.vaultguard.app.core.ai.tools.AccountCard
+import com.vaultguard.app.core.ai.tools.FileSummary
 import com.vaultguard.app.core.ai.tools.MediaSummary
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.tools.PendingAction
 import com.vaultguard.app.core.ai.tools.ResultCardData
 import com.vaultguard.app.core.ai.video.VideoIndexStatus
+import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.model.MediaSource
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
@@ -124,6 +127,8 @@ fun ChatScreen(
     onOpenItems: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenNote: (String) -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenFile: (FileSummary) -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenTrash: () -> Unit,
@@ -259,7 +264,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "我可以在不联网的前提下帮你找账号、找笔记、找照片/视频，也能记笔记、识别照片并保存为个人信息条目。" +
+                                text = "我可以在不联网的前提下帮你找账号、找笔记、找文件、找照片/视频，也能记笔记、识别照片并保存为个人信息条目。" +
                                     "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -283,6 +288,8 @@ fun ChatScreen(
                     onOpenItems = onOpenItems,
                     onOpenNotes = onOpenNotes,
                     onOpenNote = onOpenNote,
+                    onOpenFiles = onOpenFiles,
+                    onOpenFile = onOpenFile,
                     onOpenTrash = onOpenTrash,
                     onPickAlbum = { ids -> albumInput = ""; albumTarget = ids },
                     onPickTag = { ids -> tagInput = ""; tagTarget = ids },
@@ -306,6 +313,7 @@ fun ChatScreen(
         ) {
             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
             EntryChip("笔记", Icons.Rounded.Description, onOpenNotes)
+            EntryChip("文件", Icons.Rounded.InsertDriveFile, onOpenFiles)
             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
@@ -486,6 +494,8 @@ private fun MessageItem(
     onOpenItems: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenNote: (String) -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenFile: (FileSummary) -> Unit,
     onOpenTrash: () -> Unit,
     onPickAlbum: (List<String>) -> Unit,
     onPickTag: (List<String>) -> Unit,
@@ -567,6 +577,7 @@ private fun MessageItem(
                         ) {
                             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
                             EntryChip("笔记", Icons.Rounded.Description, onOpenNotes)
+                            EntryChip("文件", Icons.Rounded.InsertDriveFile, onOpenFiles)
                             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
                             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
                             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
@@ -580,6 +591,7 @@ private fun MessageItem(
             when (card) {
                 is ResultCardData.Accounts -> AccountsCard(card.accounts, onCopy, onOpenItem)
                 is ResultCardData.Notes -> NotesCard(card.notes, onOpenNote)
+                is ResultCardData.Files -> FilesCard(card.files, onOpenFile)
                 is ResultCardData.Media -> MediaCard(
                     items = card.items,
                     loadPhoto = loadPhoto,
@@ -759,6 +771,64 @@ private fun NotesCard(
                     }
                     Text(
                         text = "点击查看 / 编辑这条笔记",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesCard(
+    files: List<FileSummary>,
+    onOpenFile: (FileSummary) -> Unit
+) {
+    if (files.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        files.forEach { file ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable { onOpenFile(file) },
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(
+                            icon = Icons.Rounded.InsertDriveFile,
+                            size = 34.dp,
+                            iconSize = 18.dp,
+                            container = MaterialTheme.colorScheme.secondaryContainer,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = file.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${FileSearch.typeLabel(file.name, file.mime)} · ${formatBytes(file.size)} · " +
+                                    "位于「${FileSearch.folderLabel(file.folder)}」",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        PillBadge(text = "文件")
+                    }
+                    Text(
+                        text = "点击在「加密文件」中查看这个文件夹 · 更新于 ${formatNoteTime(file.updatedAt)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )

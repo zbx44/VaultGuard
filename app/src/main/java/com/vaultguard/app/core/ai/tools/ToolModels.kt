@@ -26,6 +26,8 @@ sealed interface ResultCardData {
     data class WriteDone(val summary: String, val affectedIds: List<String>, val changed: Int) : ResultCardData
     /** 笔记检索结果卡片（点笔记可跳转详情） */
     data class Notes(val notes: List<NoteSummary>, val query: NoteQuery) : ResultCardData
+    /** 文件检索结果卡片（点文件可跳转到所在文件夹） */
+    data class Files(val files: List<FileSummary>, val query: FileQuery) : ResultCardData
 }
 
 /** 待确认的写操作（确认卡数据）；confirm 后一次性消费 */

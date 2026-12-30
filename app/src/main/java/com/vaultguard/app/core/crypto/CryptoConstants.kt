@@ -29,6 +29,10 @@ object CryptoConstants {
     const val AAD_NOTE_INDEX = "vaultguard:note-index:v1"
     /** 笔记全文倒排索引（vault/index/notes-fulltext.enc.json，可重建） */
     const val AAD_NOTE_FULLTEXT = "vaultguard:note-fulltext:v1"
+    /** 文件元数据清单（vault/files/files-index.enc.json，文件名唯一来源） */
+    const val AAD_FILE_INDEX = "vaultguard:file-index:v1"
+    /** 文件全文倒排索引（vault/index/files-fulltext.enc.json，可重建） */
+    const val AAD_FILE_FULLTEXT = "vaultguard:file-fulltext:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
     fun videoIndexAad(videoId: String): ByteArray =
