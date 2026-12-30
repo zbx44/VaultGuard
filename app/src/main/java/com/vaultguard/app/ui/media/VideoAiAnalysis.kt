@@ -2,11 +2,12 @@ package com.vaultguard.app.ui.media
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,30 +18,37 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,16 +78,19 @@ private fun indexSummary(index: VideoSegmentIndex?): String {
     }
 }
 
+private fun tagsSummary(tags: List<String>): String =
+    if (tags.isEmpty()) "暂无标签，点击查看或添加" else "标签：${tags.joinToString("、")}"
+
 /**
- * 播放器右下角设置入口：替代 ExoPlayer 默认设置弹窗，提供「播放速度」与「查看 AI 分析」。
- * 倍速选择与顶部倍速按钮保持同一份状态。
+ * 播放器右下角设置入口：替代 ExoPlayer 默认设置弹窗，提供「查看 AI 分析」与「查看标签」。
+ * 播放速度由页面顶部倍速下拉选择，这里不再重复设置。
  */
 @Composable
 internal fun VideoPlayerSettingsDialog(
-    playbackSpeed: Float,
-    onSpeedChange: (Float) -> Unit,
+    tags: List<String>,
     index: VideoSegmentIndex?,
     onOpenAiAnalysis: () -> Unit,
+    onOpenTags: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -98,81 +109,25 @@ internal fun VideoPlayerSettingsDialog(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = "播放速度",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                SettingsEntry(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "查看 AI 分析",
+                    summary = indexSummary(index),
+                    onClick = {
+                        onDismiss()
+                        onOpenAiAnalysis()
+                    }
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PLAYBACK_SPEEDS.forEach { speed ->
-                        FilterChip(
-                            selected = playbackSpeed == speed,
-                            onClick = { onSpeedChange(speed) },
-                            label = {
-                                Text(
-                                    if (speed == 1f) "${formatPlaybackSpeed(speed)} 正常"
-                                    else formatPlaybackSpeed(speed)
-                                )
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        )
-                    }
-                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable {
-                            onDismiss()
-                            onOpenAiAnalysis()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconTile(
-                        icon = Icons.Rounded.AutoAwesome,
-                        size = 40.dp,
-                        iconSize = 20.dp,
-                        container = MaterialTheme.colorScheme.primaryContainer,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "查看 AI 分析",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = indexSummary(index),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                SettingsEntry(
+                    icon = Icons.Rounded.Label,
+                    title = "查看标签",
+                    summary = tagsSummary(tags),
+                    onClick = {
+                        onDismiss()
+                        onOpenTags()
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
@@ -184,6 +139,208 @@ internal fun VideoPlayerSettingsDialog(
     }
 }
 
+@Composable
+private fun SettingsEntry(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    summary: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconTile(
+            icon = icon,
+            size = 40.dp,
+            iconSize = 20.dp,
+            container = MaterialTheme.colorScheme.primaryContainer,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/** 视频标签查看与修改弹窗：可删除已有标签、输入新标签，保存后写回加密媒体索引 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VideoTagsDialog(
+    entryName: String,
+    tags: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initial = remember(tags) { tags.distinct() }
+    var current by remember(tags) { mutableStateOf(initial) }
+    var input by remember { mutableStateOf("") }
+    val dirty = current != initial
+
+    fun addTag() {
+        val clean = input.trim().trim('#', '，', ',', '。').take(MAX_TAG_LENGTH)
+        if (clean.isEmpty()) return
+        if (current.none { it.equals(clean, ignoreCase = true) }) {
+            if (current.size >= MAX_TAGS) return
+            current = current + clean
+        }
+        input = ""
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(
+                        icon = Icons.Rounded.Label,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        container = MaterialTheme.colorScheme.primaryContainer,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "查看标签",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = entryName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = "AI 分析完成后会自动把画面关键词写入标签；点已有标签即可删除，也可以在下方输入新标签。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (current.isEmpty()) {
+                    Text(
+                        text = "暂无标签",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        current.forEach { tag ->
+                            InputChip(
+                                selected = false,
+                                onClick = { current = current - tag },
+                                label = { Text(text = tag, maxLines = 1) },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "删除标签 $tag",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = InputChipDefaults.inputChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                )
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { value ->
+                        input = value.take(MAX_TAG_LENGTH + 4)
+                    },
+                    singleLine = true,
+                    label = { Text("新增标签") },
+                    placeholder = { Text("例如：海边、会议、运动") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { addTag() }),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "已选 ${current.size}/$MAX_TAGS 个标签" + if (input.isNotBlank()) " · 点右侧按钮或键盘完成添加" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = { addTag() },
+                        enabled = input.isNotBlank() && current.size < MAX_TAGS
+                    ) { Text("添加") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(
+                        onClick = {
+                            val cleaned = input.trim().trim('#', '，', ',', '。').take(MAX_TAG_LENGTH)
+                            val finalTags = if (cleaned.isNotEmpty() &&
+                                current.none { it.equals(cleaned, ignoreCase = true) } &&
+                                current.size < MAX_TAGS
+                            ) current + cleaned else current
+                            onSave(finalTags)
+                        },
+                        enabled = dirty || (input.isNotBlank() && current.size < MAX_TAGS)
+                    ) { Text("保存") }
+                }
+            }
+        }
+    }
+}
+
+private const val MAX_TAGS = 20
+private const val MAX_TAG_LENGTH = 20
+
 /**
  * 视频 AI 分析结果浏览：以时间轴卡片展示每 60 秒抽取 1 帧得到的画面描述与标签，
  * 点击任一时间点让播放器 seek 到对应位置；同时可查看进度、暂停/继续、重建与查看建议标签。
@@ -191,13 +348,13 @@ internal fun VideoPlayerSettingsDialog(
 @Composable
 internal fun VideoAiAnalysisDialog(
     entryName: String,
+    videoTags: List<String>,
     index: VideoSegmentIndex?,
     currentMs: Long,
     aiAvailable: Boolean,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onReindex: () -> Unit,
-    onApplySuggestions: () -> Unit,
     onSeek: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -252,12 +409,12 @@ internal fun VideoAiAnalysisDialog(
                     )
                 } else {
                     VideoAnalysisContent(
+                        videoTags = videoTags,
                         index = index,
                         currentMs = currentMs,
                         onStart = onStart,
                         onPause = onPause,
                         onReindex = onReindex,
-                        onApplySuggestions = onApplySuggestions,
                         onSeek = onSeek
                     )
                 }
@@ -316,12 +473,12 @@ private fun EmptyVideoAnalysis(aiAvailable: Boolean, onStart: () -> Unit) {
 
 @Composable
 private fun ColumnScope.VideoAnalysisContent(
+    videoTags: List<String>,
     index: VideoSegmentIndex,
     currentMs: Long,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onReindex: () -> Unit,
-    onApplySuggestions: () -> Unit,
     onSeek: (Long) -> Unit
 ) {
     val total = index.totalFrames.coerceAtLeast(1)
@@ -399,28 +556,29 @@ private fun ColumnScope.VideoAnalysisContent(
         }
     }
 
-    if (index.videoTagSuggestions.isNotEmpty()) {
+    if (videoTags.isNotEmpty() || index.videoTagSuggestions.isNotEmpty()) {
         Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "画面关键词",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = index.videoTagSuggestions.joinToString("  ") { "#$it" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            TextButton(onClick = onApplySuggestions) { Text("设为视频标签") }
+            Text(
+                text = "视频标签（AI 完成后自动应用，可在播放设置 → 查看标签中修改）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = if (videoTags.isNotEmpty()) videoTags.joinToString("  ") { "#$it" }
+                else index.videoTagSuggestions.joinToString("  ") { "#$it" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 

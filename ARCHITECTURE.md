@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.8（versionCode 24）
+> 版本基线：v1.9.9（versionCode 25）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -893,3 +893,9 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **播放器自定义设置**：新增 `ui/media/VideoAiAnalysis.kt`：`PLAYBACK_SPEEDS`/`formatPlaybackSpeed` 从 `VideoPlayerScreen` 移至此处（internal）；`VideoPlayerSettingsDialog`（`Dialog + Surface`：倍速 `FilterChip` 行、`查看 AI 分析` 入口及摘要）；`VideoAiAnalysisDialog`（`Dialog + Surface(heightIn(max=600.dp))`：`EmptyVideoAnalysis` 或 `ColumnScope.VideoAnalysisContent`；`VideoSegmentRow` 时间点/描述/标签/播放中高亮；片段按 `tMs` 排序，`active = currentMs in [tMs, tMs + frameIntervalMs)`；`aiAvailable=false` 时禁用开始按钮并提示先做自检/导入模型）。
 - **播放器接线**：`VideoPlayerScreen` 新增参数 `videoIndex/aiAvailable/onStartIndex/onPauseIndex/onReindex/onApplySuggestions`；`AndroidView` 的 `factory`/`update` 中 `bindSettingsButton(view)` 通过 `view.findViewById<View?>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { settingsDialogOpen = true }` 替换 `PlayerControlView` 默认设置弹窗监听（`PlayerControlView` 仅在构造时绑定该监听，不会被可见性刷新覆盖）；`LaunchedEffect(aiAnalysisDialogOpen)` 每 500ms 更新 `currentPositionMs`；`onSeek` 调 `exoPlayer.seekTo(tMs)`、`playWhenReady = true`、关闭弹窗并 `onMessage("已跳转到 mm:ss 的画面")`；`VaultApp` 的 `Route.VideoPlayer` 分支传入 `state.videoIndexes[entry.id]`、`aiAvailable` 与四个索引操作（`startVideoIndex/pauseVideoIndex/reindexVideo/applyVideoTagSuggestions`）。
 - **测试与构建**：未新增 JVM 用例（本轮改动集中在 Compose UI 与设置存储）；原有 178 项单测全部通过；`assembleRelease` 成功，APK 为 versionCode 24 / versionName 1.9.8，权限清单未新增网络权限。
+
+### 14.10 视频标签自动应用与播放器「查看标签」（v1.9.9）
+
+- **自动写入正式标签**：`VideoIndexManager.process` 在 `indexer.run` 返回 `COMPLETED` 且 `videoTagSuggestions` 非空时自动调用 `applyVideoTags`（`AppContainer` 注入 `repository.updateMediaTags(listOf(videoId), tags, emptyList())`），失败静默不影响索引；`applySuggestions` 保留为手动重写接口。视频卡片 `VideoIndexStatusRow` 去掉「应用建议标签」按钮，改为接收 `tags` 并展示「标签：…」；`VideoAiAnalysisDialog` 新增 `videoTags` 参数展示当前视频标签，移除 `onApplySuggestions`。
+- **播放器设置与标签编辑**：`VideoPlayerSettingsDialog` 移除 `playbackSpeed/onSpeedChange` 与倍速 `FilterChip` 行（顶栏下拉为唯一入口），新增 `tags` 与 `onOpenTags`，以 `SettingsEntry` 渲染「查看 AI 分析 / 查看标签」两项；新增 `VideoTagsDialog`（`InputChip` 删除已有标签、`OutlinedTextField` 新增、保存时并入未提交输入，上限 20 个 / 每个 20 字），`VideoPlayerScreen` 新增 `onUpdateTags` 与 `tagsDialogOpen`，`VaultApp` 绑定 `VaultViewModel.updateVideoTags`；`VaultViewModel.applyVideoTagSuggestions` 移除，由 `updateVideoTags(entry, tags)`（按差异计算 add/remove 调 `repository.updateMediaTags`）替代。
+- **测试**：`VideoIndexManagerTest` 新增 `completedIndexAutoAppliesAggregatedTagsWithoutManualConfirm`，验证索引完成即自动写入聚合标签且仅写一次。

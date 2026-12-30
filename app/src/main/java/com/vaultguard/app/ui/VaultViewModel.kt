@@ -929,16 +929,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         showToast("已删除视频索引，可随时重新建立")
     }
 
-    /** 把聚合出的视频级标签建议写入视频正式标签（用户手动确认触发） */
-    fun applyVideoTagSuggestions(videoId: String) {
+    /** 手动修改视频标签（播放页设置 → 查看标签）：按差异写入加密媒体索引，可为空列表清空标签 */
+    fun updateVideoTags(entry: MediaEntry, tags: List<String>) {
+        val old = entry.tags
+        val new = tags.map { it.trim() }.filter { it.isNotEmpty() }.map { it.take(20) }.distinct().take(20)
+        val add = new.filter { it !in old }
+        val remove = old.filter { it !in new }
+        if (add.isEmpty() && remove.isEmpty()) {
+            showToast("标签没有变化")
+            return
+        }
         viewModelScope.launch {
-            val changed = runCatching { videoIndexManager.applySuggestions(videoId) }.getOrDefault(0)
-            if (changed > 0) {
-                showToast("已将建议标签写入视频标签")
-                refresh()
-            } else {
-                showToast("没有可应用的标签建议")
-            }
+            runCatching { repository.updateMediaTags(listOf(entry.id), add, remove) }
+                .onSuccess {
+                    showToast(if (new.isEmpty()) "已清空视频标签" else "已更新视频标签")
+                    refresh()
+                }
+                .onFailure { showToast("更新标签失败：${it.message ?: "未知错误"}") }
         }
     }
 

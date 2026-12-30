@@ -115,8 +115,7 @@ fun VideoGalleryScreen(
     onStartIndex: (MediaEntry) -> Unit = {},
     onPauseIndex: (String) -> Unit = {},
     onReindex: (MediaEntry) -> Unit = {},
-    onDeleteIndex: (String) -> Unit = {},
-    onApplySuggestions: (String) -> Unit = {}
+    onDeleteIndex: (String) -> Unit = {}
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
 
@@ -214,11 +213,11 @@ fun VideoGalleryScreen(
                         onClick = { onOpen(entry) },
                         onDelete = { pendingDelete = entry },
                         index = videoIndexes[entry.id],
+                        tags = entry.tags,
                         onStartIndex = { onStartIndex(entry) },
                         onPauseIndex = { onPauseIndex(entry.id) },
                         onReindex = { onReindex(entry) },
-                        onDeleteIndex = { onDeleteIndex(entry.id) },
-                        onApplySuggestions = { onApplySuggestions(entry.id) }
+                        onDeleteIndex = { onDeleteIndex(entry.id) }
                     )
                 }
             }
@@ -244,11 +243,11 @@ private fun VideoCard(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     index: VideoSegmentIndex? = null,
+    tags: List<String> = emptyList(),
     onStartIndex: () -> Unit = {},
     onPauseIndex: () -> Unit = {},
     onReindex: () -> Unit = {},
-    onDeleteIndex: () -> Unit = {},
-    onApplySuggestions: () -> Unit = {}
+    onDeleteIndex: () -> Unit = {}
 ) {
     var bitmap by remember(entry.id) { mutableStateOf<ImageBitmap?>(null) }
     var loaded by remember(entry.id) { mutableStateOf(false) }
@@ -358,24 +357,24 @@ private fun VideoCard(
         }
         VideoIndexStatusRow(
             index = index,
+            tags = tags,
             onStart = onStartIndex,
             onPause = onPauseIndex,
             onReindex = onReindex,
-            onDeleteIndex = onDeleteIndex,
-            onApplySuggestions = onApplySuggestions
+            onDeleteIndex = onDeleteIndex
         )
     }
 }
 
-/** 视频卡片上的 AI 索引进度与操作：建索引 / 暂停 / 继续 / 重建 / 删除 / 应用建议标签 */
+/** 视频卡片上的 AI 索引进度与操作：建索引 / 暂停 / 继续 / 重建 / 删除；标签在索引完成后自动写入 */
 @Composable
 private fun VideoIndexStatusRow(
     index: VideoSegmentIndex?,
+    tags: List<String>,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onReindex: () -> Unit,
-    onDeleteIndex: () -> Unit,
-    onApplySuggestions: () -> Unit
+    onDeleteIndex: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -432,9 +431,6 @@ private fun VideoIndexStatusRow(
                         VideoIndexAction("删除索引", onDeleteIndex, danger = true)
                     }
                     VideoIndexStatus.COMPLETED -> {
-                        if (index.videoTagSuggestions.isNotEmpty()) {
-                            VideoIndexAction("应用建议标签", onApplySuggestions)
-                        }
                         VideoIndexAction("重建", onReindex)
                         VideoIndexAction("删除索引", onDeleteIndex, danger = true)
                     }
@@ -444,15 +440,15 @@ private fun VideoIndexStatusRow(
                     }
                 }
             }
-            if (index.videoTagSuggestions.isNotEmpty()) {
-                Text(
-                    text = "建议标签：${index.videoTagSuggestions.joinToString("、")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        }
+        if (tags.isNotEmpty()) {
+            Text(
+                text = "标签：${tags.joinToString("、")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.9.8（versionCode 24）
+> 当前版本：v1.9.9（versionCode 25）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-30。
 
@@ -150,6 +150,13 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.15 视频标签自动应用与播放器「查看标签」（v1.9.9）
+
+- **自动应用标签**：视频 AI 索引运行到 `COMPLETED` 后，`VideoIndexManager.process` 自动调用 `applyVideoTags(videoId, videoTagSuggestions)`（生产实现为 `VaultRepository.updateMediaTags`），把片段标签频次聚合出的视频级标签合并写入视频正式 `tags`，不再需要用户点「应用建议标签」确认；写入失败被 `runCatching` 吞掉，不影响索引状态与检索，用户仍可手动修改。`applySuggestions` 保留为手动再写入接口。
+- **标签可修改**：视频卡片与 AI 分析弹窗均不再显示「应用建议标签 / 设为视频标签」按钮；视频卡片直接显示已生效标签；`VideoAiAnalysisDialog` 顶部展示当前视频标签并提示可在「播放设置 → 查看标签」修改。
+- **播放器设置调整**：`VideoPlayerSettingsDialog` 移除倍速选择（播放页顶栏已有 0.5×～5× 下拉，状态唯一），保留「查看 AI 分析」，新增「查看标签」入口（副标题显示当前标签或「暂无标签」）；新增 `VideoTagsDialog`：标签以可点击删除的 `InputChip` 流式展示，底部 `OutlinedTextField` 输入新标签（点「添加」或键盘完成），保存时把输入框里未提交的标签一并并入，`VaultViewModel.updateVideoTags(entry, tags)` 按新旧差异调用 `updateMediaTags(add/remove)`，支持清空标签。
+- **测试与构建**：`VideoIndexManagerTest` 新增 `completedIndexAutoAppliesAggregatedTagsWithoutManualConfirm`；全部 JVM 单测通过；`assembleRelease` 成功，APK 为 versionCode 25 / versionName 1.9.9，权限清单未新增网络权限。
 
 ### 2.14 单张照片 AI 分析、上下滑动浏览与播放器内查看视频 AI 分析（v1.9.8）
 

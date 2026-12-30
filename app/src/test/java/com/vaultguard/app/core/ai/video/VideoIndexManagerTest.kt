@@ -241,6 +241,32 @@ class VideoIndexManagerTest {
     }
 
     @Test
+    fun completedIndexAutoAppliesAggregatedTagsWithoutManualConfirm() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val applied = mutableListOf<List<String>>()
+            val store = MemoryVideoIndexStore()
+            val mgr = manager(
+                scope = scope,
+                service = FakeVideoFrameService(),
+                analyzer = FakeSegmentAnalyzer(),
+                store = store,
+                applyTags = { id, tags ->
+                    applied.add(listOf(id) + tags)
+                    1
+                }
+            )
+            mgr.start("v1", 120_000L)
+            waitUntil { store.map["v1"]?.status == VideoIndexStatus.COMPLETED && applied.isNotEmpty() }
+            // 索引完成时自动把聚合标签写入视频正式标签，无需再调用 applySuggestions
+            assertEquals(listOf(listOf("v1", "海边", "日落", "风景")), applied)
+            assertEquals(1, applied.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun applySuggestionsWritesAggregatedTagsOnlyWhenInvoked() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {

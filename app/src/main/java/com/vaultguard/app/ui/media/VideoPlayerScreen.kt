@@ -65,8 +65,9 @@ import kotlinx.coroutines.isActive
  * 应用内加密视频播放页：
  *  - ExoPlayer 通过 VideoDataSource 直接读取分块密文并按需解密，不产生明文临时文件；
  *  - 支持播放/暂停、拖动进度、时间显示（PlayerView 内置控制条）、0.5×～5× 倍速（含 5 倍速）与全屏横屏；
- *  - 右下角设置（替换系统控制条默认齿轮）提供倍速选择与「查看 AI 分析」，以时间轴卡片展示每 60 秒
- *    抽帧得到的画面描述与标签，点击时间点可 seek 到对应位置；
+ *  - 右下角设置（替换系统控制条默认齿轮）提供「查看 AI 分析」与「查看标签」（可修改标签）；
+ *    播放速度由页面顶部倍速下拉选择，设置里不重复放置；
+ *  - AI 分析弹窗以时间轴卡片展示每 60 秒抽帧得到的画面描述与标签，点击时间点可 seek 到对应位置；
  *  - 切到后台自动暂停；离开页面或保险箱锁定时释放播放器、清空内存缓冲。
  */
 @UnstableApi
@@ -89,7 +90,8 @@ fun VideoPlayerScreen(
     onStartIndex: () -> Unit = {},
     onPauseIndex: () -> Unit = {},
     onReindex: () -> Unit = {},
-    onApplySuggestions: () -> Unit = {}
+    /** 保存用户在「查看标签」里修改后的视频标签 */
+    onUpdateTags: (List<String>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -97,6 +99,7 @@ fun VideoPlayerScreen(
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var settingsDialogOpen by remember(entry.id) { mutableStateOf(false) }
     var aiAnalysisDialogOpen by remember(entry.id) { mutableStateOf(false) }
+    var tagsDialogOpen by remember(entry.id) { mutableStateOf(false) }
     var currentPositionMs by remember(entry.id) { mutableLongStateOf(0L) }
     val exoPlayer = remember(entry.id) {
         ExoPlayer.Builder(context).build().apply {
@@ -305,27 +308,36 @@ fun VideoPlayerScreen(
 
     if (settingsDialogOpen) {
         VideoPlayerSettingsDialog(
-            playbackSpeed = playbackSpeed,
-            onSpeedChange = { speed ->
-                playbackSpeed = speed
-                exoPlayer.setPlaybackSpeed(speed)
-            },
+            tags = entry.tags,
             index = videoIndex,
             onOpenAiAnalysis = { aiAnalysisDialogOpen = true },
+            onOpenTags = { tagsDialogOpen = true },
             onDismiss = { settingsDialogOpen = false }
+        )
+    }
+
+    if (tagsDialogOpen) {
+        VideoTagsDialog(
+            entryName = entry.name,
+            tags = entry.tags,
+            onSave = { newTags ->
+                tagsDialogOpen = false
+                onUpdateTags(newTags)
+            },
+            onDismiss = { tagsDialogOpen = false }
         )
     }
 
     if (aiAnalysisDialogOpen) {
         VideoAiAnalysisDialog(
             entryName = entry.name,
+            videoTags = entry.tags,
             index = videoIndex,
             currentMs = currentPositionMs,
             aiAvailable = aiAvailable,
             onStart = onStartIndex,
             onPause = onPauseIndex,
             onReindex = onReindex,
-            onApplySuggestions = onApplySuggestions,
             onSeek = { tMs ->
                 exoPlayer.seekTo(tMs.coerceAtLeast(0L))
                 exoPlayer.playWhenReady = true

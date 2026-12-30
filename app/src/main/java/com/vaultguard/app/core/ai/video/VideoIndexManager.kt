@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
  * - 支持暂停/继续、取消（删除索引）、重新索引（restart 从 0s 重建）；
  * - 锁屏/自动锁定/退出时取消当前任务并把进度落成 PAUSED（pausedByUser=false），
  *   重新解锁后从断点继续，不重复已处理的帧；
- * - 索引只作为加密缓存，不改视频正式标签；[applySuggestions] 由用户手动触发把视频级标签建议写入正式标签。
+ * - 索引完成（COMPLETED）时自动把聚合出的视频级标签写入视频正式标签，无需人工确认；用户仍可在播放页手动修改标签；
  */
 class VideoIndexManager(
     private val service: VaultService,
@@ -124,7 +124,7 @@ class VideoIndexManager(
         }
     }
 
-    /** 把视频级标签建议写入视频正式标签（用户手动触发；索引本身只生成建议，不自动改正式标签） */
+    /** 手动把视频级标签建议再写入一次视频正式标签（常规流程在索引完成时已自动写入） */
     suspend fun applySuggestions(videoId: String): Int {
         val index = _indexes.value[videoId] ?: runCatching { store.load(videoId) }.getOrNull() ?: return 0
         val tags = index.videoTagSuggestions
@@ -264,6 +264,10 @@ class VideoIndexManager(
         try {
             val result = indexer.run(item.videoId, item.durationMs, restart = item.restart) { progress ->
                 updateState(item.videoId, progress)
+            }
+            // 索引完成后自动把聚合出的视频标签写入正式标签，无需用户再确认（之后仍可手动修改）
+            if (result.status == VideoIndexStatus.COMPLETED && result.videoTagSuggestions.isNotEmpty()) {
+                runCatching { applyVideoTags(item.videoId, result.videoTagSuggestions) }
             }
             updateState(item.videoId, result)
             pausedByUser.remove(item.videoId)

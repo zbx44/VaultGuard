@@ -440,8 +440,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onStartIndex = { entry -> viewModel.startVideoIndex(entry) },
                     onPauseIndex = { id -> viewModel.pauseVideoIndex(id) },
                     onReindex = { entry -> viewModel.reindexVideo(entry) },
-                    onDeleteIndex = { id -> viewModel.deleteVideoIndex(id) },
-                    onApplySuggestions = { id -> viewModel.applyVideoTagSuggestions(id) }
+                    onDeleteIndex = { id -> viewModel.deleteVideoIndex(id) }
                 )
 
                 Route.PickVideo -> VideoPickerScreen(
@@ -479,7 +478,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             onStartIndex = { viewModel.startVideoIndex(entry) },
                             onPauseIndex = { viewModel.pauseVideoIndex(entry.id) },
                             onReindex = { viewModel.reindexVideo(entry) },
-                            onApplySuggestions = { viewModel.applyVideoTagSuggestions(entry.id) }
+                            onUpdateTags = { tags -> viewModel.updateVideoTags(entry, tags) }
                         )
                     }
                 }
