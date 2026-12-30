@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.14.0（versionCode 31）
+> 版本基线：v1.14.1（versionCode 32）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -617,11 +617,11 @@ bash llm/build-android.sh
 - 混淆映射输出到 `release-mapping/mapping-<version>.txt`（本地留存，用于还原线上崩溃堆栈；不入库）。
 - 交付流程：构建 → `apksigner verify`（v2/v3）与 `zipalign -c` 校验 → 复制 `app-release.apk` 为 `安装包/私语-v<version>-release.apk`；旧版本包与映射是否保留以用户指示为准。
 
-### 9.3 当前交付基线（v1.14.0）
+### 9.3 当前交付基线（v1.14.1）
 
-- APK：`D://workbuddy工作区//个人密码保险箱//安装包//私语-v1.14.0-release.apk`（13,751,475 字节 ≈13.11 MiB，含 `lib/arm64-v8a/libvaultllm.so`），SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`，v2+v3 签名（证书 SHA-256 `fe400d117636797e8d53b342a7970241a78989d2a0304f4f3b6300e2d69cc21e`，与 v1.13.0 同证书可覆盖升级），versionCode 31 / versionName 1.14.0。
+- APK：`D://workbuddy工作区//个人密码保险箱//安装包//私语-v1.14.1-release.apk`（13,751,475 字节 ≈13.11 MiB，含 `lib/arm64-v8a/libvaultllm.so`），SHA-256 `127474941a387cea839a476c425404d687794461d255ef94676e0854dc15cf3d`，v2+v3 签名（证书 SHA-256 `fe400d117636797e8d53b342a7970241a78989d2a0304f4f3b6300e2d69cc21e`，与 v1.14.0 同证书可覆盖升级），versionCode 32 / versionName 1.14.1。
 - 权限不变：`READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限；不新增 `CAMERA`。本地 AI 依赖 `arm64-v8a`（其他 ABI 无 `libvaultllm.so`）。
-- 测试：`testDebugUnitTest` 312/312 通过（最新增补：`DomainRouterTest` 4、`ActionPlannerRoutingTest` 12、`RouteBenchmarkTest` 1，以及笔记/文件/RAG/工具链等域测试，明细见 §10）；`assembleRelease` 成功。
+- 测试：`testDebugUnitTest` 319/319 通过（v1.14.1 增补：`FileSpaceTest` 3、`VideoIndexModelsTest` +2、`VideoIndexManagerTest` +2；此前 v1.14.0 的 `DomainRouterTest` 4、`ActionPlannerRoutingTest` 12、`RouteBenchmarkTest` 1 及笔记/文件/RAG/工具链等域测试保持不变，明细见 §10）；`assembleRelease` 成功。
 - 模型文件：`模型\Qwen3.5-0.8B\Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453`）；需用户手动导入应用（不随 APK）。
 - 未做：真机/模拟器实测（本机无设备）——原生推理加载/耗时/识别质量、模型导入与 UI 流程、0.8B 域内短提示词的选对率与真实耗时均待真机验证；m3u8/HLS 仍未支持。下一步计划见 [ROADMAP.md](./ROADMAP.md) 与 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 
@@ -667,13 +667,15 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 17. 笔记域（v1.11.0，JVM 无 Android 依赖）：`NoteFulltextTest`（10 个：中文单字/双字权重与英文单词小写、检索加权排序与单字不误召回、标题/标签入索引、upsert 替换旧词元与 remove 清空 postings、回收站不入索引、超长截断至 4000 字、snippet 居中与省略号、derive/normalize 标题、标签清洗、正文规范化）；`NoteCipherTest`（6 个：笔记密文往返且不含明文、随机 IV、回收站字段往返、错密钥/错 noteId/篡改密文失败、索引与全文索引 AAD 互相隔离、空索引往返）；`NoteToolsTest`（12 个：新建确认后执行且确认卡/审计/模型视图不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记、删除进回收站与缺失 ID、参数校验、一行式指令含花括号与标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）。
 18. 两阶段域路由与低风险免确认（v1.14.0，JVM 无 Android 依赖）：`DomainRouterTest`（4 个：14 条明确请求按域路由、长词条压过短词条重叠、歧义/无信号返回 null 走单阶段（含“我上周记的笔记是什么”“把文档中台的密码转给同事”“找一下有账号的照片”与空串）、英文关键词大小写不敏感）；`ActionPlannerRoutingTest`（12 个：MEDIA 域提示词只含 2 条工具说明行且不含跨域工具、RAG 域只暴露 `ask_vault`、歧义输入走全量单阶段提示词且 1 次调用、LOW 预算跳过路由仍走单阶段、各域提示词明显短于全量且工具更少（ACCOUNT 1 / MEDIA 2 / NOTE 4 / FILE 4 / RAG 1，长度 < 全量的 0.65）、域内提示词只带本域规则、域内解析失败用全量提示词重试一次、两次失败不再第三次调用、域内 unknown 直接追问不二次调用、域内超时按不可用兜底、域内示例按域选取且编号仍为 1~7、用户文本清洗）；`RouteBenchmarkTest`（1 个：14 条用例的理想模型对比，两阶段平均候选 3.3 vs 单阶段 12、平均提示词 646 字符 vs 1732、预期识别率 0.82 vs 0.43，每句仍 1 次调用）；`ToolExecutorTest` 新增 5 个（默认关闭仍出确认卡；开关打开时 `update_tags/add_to_album/rename_file` 直接执行并审计 `auto_approve/ok/AI/null`；MEDIUM/HIGH 写操作仍待确认；开关每次调用实时读取；免确认执行异常返回「执行失败：…」并审计 `auto_approve/error:`）；`ChatEngineTest` 新增 2 个（低风险免确认跳过确认卡落为 `EXECUTED`；非低风险写仍确认且只审计 `prepare`）；`ToolRegistryTest` 新增 1 个（仅 `update_tags/add_to_album/rename_file` 为 LOW 可免确认，其余写工具为 MEDIUM/HIGH）；`ActionPlannerBudgetTest` 的 HIGH 用例改为断言域内提示词、新增歧义输入回退全量用例。
 
+19. 视频描述与文件导入修复（v1.14.1，JVM 无 Android 依赖）：`VideoIndexModelsTest` +2（44 字完整药名列举不再被 30 字上限截成半句；结尾悬空顿号/逗号清理；超长描述优先在完整句末或分句处截断并加省略号，长度 ≤ `MAX_DESC` 且不以 `、`/`，` 结尾；提示词版本为 2、要求不超过 60 字且不再出现“不超过 30 字”）；`VideoIndexerTest` 续跑用例改用 `VideoSegmentPrompts.PROMPT_VERSION`；`VideoIndexManagerTest` +2（过期的已完成索引在自动索引开启且高/中档位时解锁自动重建；关闭自动索引时保留旧索引，手动 `reindex` 后按新规则重建）；`FileSpaceTest`（3 个：不存在的嵌套 `vault/files` 先建目录再测空间、不再误判为 0；需求为 0/负数或空间可测时不误拦截；ENOSPC / No space left 沿异常链识别，普通 IOException 不误判）。
+
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 
 ---
 
 ## 11. 已知限制、风险与技术债
 
-- **测试边界**：现有 312 个用例均为 JVM 单测（覆盖加密/算法/存储信封/检索/AI 解析与规划/工具链与审计等纯逻辑），**没有 Android `androidTest` 仪器测试**；ViewModel、媒体导入、相册删除弹窗、ExoPlayer 播放、备份 ZIP 大文件路径、`llmcore`/native 真实推理均未经自动化真机验证（v1.5.0 起的真机项仍待设备实测反馈）。
+- **测试边界**：现有 319 个用例均为 JVM 单测（覆盖加密/算法/存储信封/检索/AI 解析与规划/工具链与审计等纯逻辑），**没有 Android `androidTest` 仪器测试**；ViewModel、媒体导入、相册删除弹窗、ExoPlayer 播放、备份 ZIP 大文件路径、`llmcore`/native 真实推理均未经自动化真机验证（v1.5.0 起的真机项仍待设备实测反馈）。
 - **本地 AI 时延与技术债（v1.14.0 基线）**：`nativeGenerate/nativeDescribe` 每次 `llama_memory_clear` 清空 KV 后整段重算预填充、无前缀缓存；解码只在 EOG/`<|im_end|>`/达到 `maxTokens` 时停止，无停止序列；Kotlin 侧 `withTimeout` 超时后 native 推理不会中止，`:llm` 单线程队列会让下一次请求排队；`LlmConfig(threads=4, nCtx=2048, nBatch=512, imageMaxTokens=256)` 固定未按设备调优；`no_perf=true` 无计时回传，自检的首 token 延迟用极短提示词、速度口径含预填充；`ActionPlanner` 无规划结果缓存，`RulePlanner` 仅覆盖账号快路径；`ItemExtractor` 对账号图片最多 3 次多模态推理（每次重新预填充图片）。优化方案与验收口径见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 - **视频格式**：`ProgressiveMediaSource` 只支持渐进式容器，**m3u8/HLS 分片视频不支持**（夸克等下载的分片视频可能无法播放）；无硬件解码/DRM 适配，超高清/特殊编码可能卡顿或黑屏（由 ExoPlayer 报错提示）。
 - **夸克私有目录**：MediaStore 查不到的视频需在选择页用「文件选择器」SAF 兜底；SAF 选中的文件删除原文件为 best-effort，失败会提示手动删除。
@@ -1002,3 +1004,11 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **测试与基准**：`DomainRouterTest`(4)、`ActionPlannerRoutingTest`(12)、`RouteBenchmarkTest`(1)、`ToolExecutorTest` +5、`ChatEngineTest` +2、`ToolRegistryTest` +1，`ActionPlannerBudgetTest` HIGH 用例改为域内提示词并新增歧义回退用例；`testDebugUnitTest` **312/312** 通过（0 failures / 0 errors / 0 skipped）。`RouteBenchmarkTest` 为理想模型 + 固定误选假设 `CONFUSION=0.12` 的 JVM 量化（非真机准确率）：14 条用例平均候选工具 3.3 vs 12、平均提示词 646 字符 vs 1732、预期识别率 0.82 vs 0.43，两阶段每句仍只 1 次调用；`println` 输出 `ROUTE_BENCH n=14 singleAvgChars=1732 twoStageAvgChars=646 singleCandidates=12 twoStageAvgCandidates=3.3 singleExpectedAcc=0.43 twoStageExpectedAcc=0.82 calls=14`。
 - **未做/待验证**：0.8B 模型在域内短提示词下的真实选对率与首 token 耗时未在真机量化；聊天历史卡片引用恢复（原 v1.14.0 备选）顺延后续。
 - **构建**：`assembleRelease` 成功，APK versionCode 31 / 1.14.0（13,751,475 字节，SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`），权限仍为 `READ_MEDIA_IMAGES/READ_MEDIA_VIDEO/READ_EXTERNAL_STORAGE(≤32)/WRITE_EXTERNAL_STORAGE(≤28)/DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，无网络权限；签名证书 SHA-256 `fe400d117636797e8d53b342a7970241a78989d2a0304f4f3b6300e2d69cc21e` 不变。
+
+### 14.17 视频描述完整性与文件导入空间误判修复（v1.14.1）
+
+- **视频单帧描述**：`VideoSegmentPrompts.INSTRUCTION` 改为“客观、完整地描述画面……写通顺完整的句子，说清场景、主体和数量；列举物品写全不省略，不超过 60 字”，`PROMPT_VERSION` 1 → 2；`VideoSegmentParser.MAX_DESC` 30 → 80，`cleanDesc` 对超长文本调用 `cutDesc`：在 `MAX_DESC` 内取最后一个句末标点（`。！？!?`）与分句标点（`，,；;、`）的较后者截断，句末直接保留、分句截断去尾并加 `…`，最后统一 `trimEnd` 清理 `、，,；;：:·—-` 悬空分隔符；`VideoIndexer.DEFAULT_MAX_TOKENS` 96 → 160、`DEFAULT_TIMEOUT_MS` 60_000 → 90_000。
+- **过期索引重建**：`VideoIndexManager.onUnlocked` 在原有续跑之后，若 `autoIndexEnabled()` 且档位为 HIGH/MEDIUM，对 `status == COMPLETED && !pausedByUser && isStale(modelVersion(), PROMPT_VERSION)` 的索引按 `updatedAt` 顺序 `enqueueInternal(..., restart = true)`；关闭自动或档位不足时保留旧索引，`VideoAiAnalysis.kt` 的 `VideoAnalysisContent` 在 `index.promptVersion < VideoSegmentPrompts.PROMPT_VERSION && segments.isNotEmpty()` 时显示“画面描述规则已更新，点「重新分析」…”提示。
+- **文件导入空间检测**：新增 `core/file/FileSpace.kt`——`ensureDir(dir)`、`usableSpace(dir)`（先建目录；`usableSpace <= 0` 时逐级向上找已存在父目录；都测不到返回 0）、`hasEnoughSpace(dir, needBytes, marginBytes)`（`needBytes <= 0` 或空间未知返回 true，跳过预检交给写入兜底）、`isNoSpaceError(t)`（沿 cause 链最多 6 层匹配 `ENOSPC` / `No space left`，忽略大小写）。`VaultRepository.importFilesFromUris` 改用 `FileSpace.hasEnoughSpace(filesDir, declaredSize, FILE_SPACE_MARGIN)` 与 `FileSpace.ensureDir(filesDir)`，catch 中 `FileSpace.isNoSpaceError(t)` 计入 `insufficientSpace` 否则 `failed`。根因：`vault/files` 首次导入前不存在，`File.usableSpace` 返回 0，旧预检把可用空间误判为 0。
+- **测试与构建**：`FileSpaceTest`(3)、`VideoIndexModelsTest` +2、`VideoIndexManagerTest` +2；`testDebugUnitTest` **319/319** 通过；`assembleRelease` 成功，APK versionCode 32 / 1.14.1（13,751,475 字节，SHA-256 `127474941a387cea839a476c425404d687794461d255ef94676e0854dc15cf3d`），权限与签名证书不变。
+- **未做/待验证**：0.8B 模型在 60 字完整描述提示词下的真实输出与单帧耗时需真机确认。

@@ -185,8 +185,10 @@ class VideoIndexer(
     companion object {
         /** 每帧最多调用模型 2 次：首次 + 解析/调用失败重试 1 次 */
         const val MAX_ATTEMPTS = 2
-        const val DEFAULT_MAX_TOKENS = 96
-        const val DEFAULT_TIMEOUT_MS = 60_000L
+
+        /** 单帧描述 60 字 + JSON 结构与标签的 token 余量（96 偏紧，容易把 JSON 或列举项截断） */
+        const val DEFAULT_MAX_TOKENS = 160
+        const val DEFAULT_TIMEOUT_MS = 90_000L
         const val DEFAULT_MAX_EDGE = 768
     }
 }

@@ -102,13 +102,16 @@ data class VideoSegmentResult(
 )
 
 /**
- * 解析单帧识别的 JSON：{"desc":"不超过30字","tags":["2-4个中文标签"]}。
+ * 解析单帧识别的 JSON：{"desc":"完整描述画面，不超过60字","tags":["2-4个中文标签"]}。
  * 容忍 Markdown 代码块、前后解释文字与多余空白；不是合法 JSON 或没有可用内容时返回 null（由调用方重试/跳过）。
  */
 object VideoSegmentParser {
-    const val MAX_DESC = 30
+    /** 描述硬上限（提示词要求 60 字，这里留出余量避免完整句子被硬截断） */
+    const val MAX_DESC = 80
     const val MAX_TAGS = 4
     private const val MAX_TAG_LENGTH = 12
+    /** 截断后不应残留的悬空分隔符 */
+    private val TRAILING_SEPARATORS = charArrayOf('、', '，', ',', '；', ';', '：', ':', '·', '—', '-', ' ')
 
     private val SPECIAL_TOKEN = Regex("<\\|[^|>]*\\|>")
     private val json = Json {
@@ -145,12 +148,33 @@ object VideoSegmentParser {
 
     private fun stringValue(element: JsonElement?): String? = primitiveContent(element)
 
-    private fun cleanDesc(raw: String): String = raw
-        .replace(SPECIAL_TOKEN, "")
-        .trim()
-        .trim('"', '“', '”', '「', '」', '\'', '。', ' ', '\n')
-        .replace(Regex("\\s+"), " ")
-        .take(MAX_DESC)
+    private fun cleanDesc(raw: String): String {
+        val cleaned = raw
+            .replace(SPECIAL_TOKEN, "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('"', '“', '”', '「', '」', '\'', '。', ' ', '\n')
+        val bounded = if (cleaned.length <= MAX_DESC) cleaned else cutDesc(cleaned, MAX_DESC)
+        return bounded.trimEnd(*TRAILING_SEPARATORS).trim()
+    }
+
+    /**
+     * 超过上限时优先在完整句末截断，其次在分句处截断并加省略号提示，
+     * 绝不在列举中间硬切出「阿莫西林胶囊、。」这类悬空半句。
+     */
+    private fun cutDesc(text: String, max: Int): String {
+        val head = text.substring(0, max)
+        val sentenceEnd = head.indexOfLast { it in "。！？!?" }
+        val clauseEnd = head.indexOfLast { it in "，,；;、" }
+        return when {
+            sentenceEnd >= clauseEnd && sentenceEnd >= 0 ->
+                head.substring(0, sentenceEnd + 1).trimEnd(*TRAILING_SEPARATORS)
+            clauseEnd >= 0 ->
+                head.substring(0, clauseEnd).trimEnd(*TRAILING_SEPARATORS).take(max - 1) + "…"
+            else ->
+                head.trimEnd(*TRAILING_SEPARATORS).take(max - 1) + "…"
+        }
+    }
 
     private fun tagValue(element: JsonElement?): List<String>? {
         if (element == null || element is JsonNull) return null
@@ -170,11 +194,11 @@ object VideoSegmentParser {
 
 /** 单帧识别提示词：要求只输出 JSON，禁止 Markdown 和解释 */
 object VideoSegmentPrompts {
-    /** 提示词版本；提示词改动时递增，旧索引会被标记为需重建 */
-    const val PROMPT_VERSION = 1
+    /** 提示词版本；提示词改动时递增，旧索引会被标记为需重建（v2：描述上限 30→60 字并要求完整句，v1.14.1） */
+    const val PROMPT_VERSION = 2
 
-    val INSTRUCTION: String = """看这张视频截图，用中文客观描述画面并给出标签。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
-{"desc":"不超过30字","tags":["2-4个中文标签"]}"""
+    val INSTRUCTION: String = """看这张视频截图，用中文客观、完整地描述画面并给出标签。描述要写成通顺完整的句子，说清场景、主体和数量；画面里有列举的物品时把名称写全，不要写到一半就省略，不超过60字。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
+{"desc":"完整描述画面，不超过60字","tags":["2-4个中文标签"]}"""
 }
 
 /** 代码聚合片段标签频次生成视频级标签建议（不做全片摘要、不调用模型） */

@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import com.vaultguard.app.core.ai.video.VideoIndexStatus
 import com.vaultguard.app.core.ai.video.VideoSegment
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
+import com.vaultguard.app.core.ai.video.VideoSegmentPrompts
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.IconTile
 
@@ -530,6 +531,14 @@ private fun ColumnScope.VideoAnalysisContent(
                     TextButton(onClick = onReindex) { Text("重试") }
                 }
             }
+        }
+        if (index.promptVersion < VideoSegmentPrompts.PROMPT_VERSION && segments.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "画面描述规则已更新，点「重新分析」可按新规则重新生成更完整的描述",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
         if (index.status == VideoIndexStatus.RUNNING || index.status == VideoIndexStatus.QUEUED) {
             Spacer(Modifier.height(8.dp))

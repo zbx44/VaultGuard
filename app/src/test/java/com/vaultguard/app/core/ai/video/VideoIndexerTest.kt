@@ -180,11 +180,11 @@ class VideoIndexerTest {
             status = VideoIndexStatus.RUNNING,
             processedUntilMs = 60_000L,
             segments = listOf(
-                VideoSegment(0L, "已完成的第 0 帧", listOf("风景"), "model-a", 1),
-                VideoSegment(60_000L, "已完成的第 1 帧", listOf("风景"), "model-a", 1)
+                VideoSegment(0L, "已完成的第 0 帧", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION),
+                VideoSegment(60_000L, "已完成的第 1 帧", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)
             ),
             modelVersion = "model-a",
-            promptVersion = 1
+            promptVersion = VideoSegmentPrompts.PROMPT_VERSION
         )
         val result = indexer(service, analyzer, store).run("v1", 180_000L)
 
@@ -244,7 +244,7 @@ class VideoIndexerTest {
             .run("v1", 120_000L)
         assertEquals("model-b", rebuilt.modelVersion)
         assertTrue(rebuilt.segments.all { it.modelVersion == "model-b" })
-        assertTrue(store.map["v1"]!!.isStale("model-a", 1))
-        assertFalse(store.map["v1"]!!.isStale("model-b", 1))
+        assertTrue(store.map["v1"]!!.isStale("model-a", VideoSegmentPrompts.PROMPT_VERSION))
+        assertFalse(store.map["v1"]!!.isStale("model-b", VideoSegmentPrompts.PROMPT_VERSION))
     }
 }

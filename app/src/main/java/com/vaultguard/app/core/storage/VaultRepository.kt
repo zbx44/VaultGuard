@@ -29,6 +29,7 @@ import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.file.FileCipher
 import com.vaultguard.app.core.file.FileCrypto
 import com.vaultguard.app.core.file.FileSearch
+import com.vaultguard.app.core.file.FileSpace
 import com.vaultguard.app.core.media.DuplicateFinder
 import com.vaultguard.app.core.media.DuplicateGroupIds
 import com.vaultguard.app.core.media.ImageDigest
@@ -1382,12 +1383,14 @@ class VaultRepository(
                 failed++
                 return@forEachIndexed
             }
-            if (declaredSize > 0 && filesDir.usableSpace < declaredSize + FILE_SPACE_MARGIN) {
+            // vault/files 首次导入前还不存在，File.usableSpace 对不存在的目录会返回 0，
+            // 必须交给 FileSpace 先建目录再测（测不到时跳过预检，由实际写入兜底）
+            if (!FileSpace.hasEnoughSpace(filesDir, declaredSize, FILE_SPACE_MARGIN)) {
                 insufficientSpace++
                 return@forEachIndexed
             }
             val id = UUID.randomUUID().toString()
-            val dir = filesDir.apply { mkdirs() }
+            val dir = FileSpace.ensureDir(filesDir)
             val target = fileCipherFile(id)
             val tmp = File(dir, "${target.name}.tmp")
             val mime = runCatching { resolver.getType(uri) }.getOrNull()
@@ -1424,7 +1427,7 @@ class VaultRepository(
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 runCatching { tmp.delete() }
                 runCatching { target.delete() }
-                failed++
+                if (FileSpace.isNoSpaceError(t)) insufficientSpace++ else failed++
             }
         }
         if (dirty) persistFileMeta(vmk, workingIndex, fulltext)

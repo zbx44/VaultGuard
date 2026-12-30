@@ -174,11 +174,11 @@ class VideoIndexManagerTest {
                 status = VideoIndexStatus.RUNNING,
                 processedUntilMs = 60_000L,
                 segments = listOf(
-                    VideoSegment(0L, "旧帧0", listOf("风景"), "model-a", 1),
-                    VideoSegment(60_000L, "旧帧1", listOf("风景"), "model-a", 1)
+                    VideoSegment(0L, "旧帧0", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION),
+                    VideoSegment(60_000L, "旧帧1", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)
                 ),
                 modelVersion = "model-a",
-                promptVersion = 1
+                promptVersion = VideoSegmentPrompts.PROMPT_VERSION
             )
             val mgr = manager(scope, service, FakeSegmentAnalyzer(), store)
             mgr.onUnlocked()
@@ -201,9 +201,9 @@ class VideoIndexManagerTest {
                 durationMs = 120_000L,
                 status = VideoIndexStatus.PAUSED,
                 processedUntilMs = 0L,
-                segments = listOf(VideoSegment(0L, "旧帧0", listOf("风景"), "model-a", 1)),
+                segments = listOf(VideoSegment(0L, "旧帧0", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)),
                 modelVersion = "model-a",
-                promptVersion = 1,
+                promptVersion = VideoSegmentPrompts.PROMPT_VERSION,
                 pausedByUser = true
             )
             val mgr = manager(scope, service, FakeSegmentAnalyzer(), store)
@@ -277,12 +277,12 @@ class VideoIndexManagerTest {
                 durationMs = 120_000L,
                 status = VideoIndexStatus.COMPLETED,
                 segments = listOf(
-                    VideoSegment(0L, "海边", listOf("海边", "日落"), "model-a", 1),
-                    VideoSegment(60_000L, "海边", listOf("海边", "风景"), "model-a", 1)
+                    VideoSegment(0L, "海边", listOf("海边", "日落"), "model-a", VideoSegmentPrompts.PROMPT_VERSION),
+                    VideoSegment(60_000L, "海边", listOf("海边", "风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)
                 ),
                 videoTagSuggestions = listOf("海边", "日落", "风景"),
                 modelVersion = "model-a",
-                promptVersion = 1
+                promptVersion = VideoSegmentPrompts.PROMPT_VERSION
             )
             val mgr = manager(
                 scope = scope,
@@ -299,6 +299,69 @@ class VideoIndexManagerTest {
             val changed = mgr.applySuggestions("v1")
             assertEquals(1, changed)
             assertEquals(listOf(listOf("v1", "海边", "日落", "风景")), applied)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleCompletedIndexIsRebuiltOnUnlockWhenAutoIndexAllowed() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val service = FakeVideoFrameService()
+            val store = MemoryVideoIndexStore()
+            store.map["v1"] = VideoSegmentIndex(
+                videoId = "v1",
+                durationMs = 120_000L,
+                status = VideoIndexStatus.COMPLETED,
+                processedUntilMs = 60_000L,
+                segments = listOf(
+                    VideoSegment(0L, "半句、", listOf("风景"), "model-a", 1),
+                    VideoSegment(60_000L, "半句、", listOf("风景"), "model-a", 1)
+                ),
+                modelVersion = "model-a",
+                promptVersion = 1
+            )
+            val mgr = manager(scope, service, FakeSegmentAnalyzer(), store)
+            mgr.onUnlocked()
+            waitUntil {
+                val idx = store.map["v1"]
+                idx != null && idx.status == VideoIndexStatus.COMPLETED &&
+                    idx.segments.all { it.promptVersion == VideoSegmentPrompts.PROMPT_VERSION }
+            }
+            assertEquals(listOf(0L, 60_000L), service.requested)
+            assertEquals(VideoSegmentPrompts.PROMPT_VERSION, store.map["v1"]!!.promptVersion)
+            assertTrue(store.map["v1"]!!.segments.none { it.desc == "半句、" })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleCompletedIndexIsKeptWhenAutoIndexDisabledForManualReindex() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val service = FakeVideoFrameService()
+            val store = MemoryVideoIndexStore()
+            store.map["v1"] = VideoSegmentIndex(
+                videoId = "v1",
+                durationMs = 120_000L,
+                status = VideoIndexStatus.COMPLETED,
+                processedUntilMs = 60_000L,
+                segments = listOf(VideoSegment(0L, "旧帧", listOf("风景"), "model-a", 1)),
+                modelVersion = "model-a",
+                promptVersion = 1
+            )
+            val mgr = manager(scope, service, FakeSegmentAnalyzer(), store, enabled = false)
+            mgr.onUnlocked()
+            delay(100)
+            assertTrue(service.requested.isEmpty())
+            assertEquals(1, store.map["v1"]!!.promptVersion)
+
+            // 手动重新分析后才按新规则重建
+            mgr.reindex("v1", 120_000L)
+            waitUntil { store.map["v1"]?.promptVersion == VideoSegmentPrompts.PROMPT_VERSION && store.map["v1"]?.status == VideoIndexStatus.COMPLETED }
+            assertEquals(listOf(0L, 60_000L), service.requested)
         } finally {
             scope.cancel()
         }

@@ -50,14 +50,49 @@ class VideoIndexModelsTest {
         val raw = """
             好的，结果如下：
             ```json
-            {"desc":"${"很长的描述".repeat(10)}","tags":["标签一","标签二","标签三","标签四","标签五"]}
+            {"desc":"${"很长的描述".repeat(30)}","tags":["标签一","标签二","标签三","标签四","标签五"]}
             ```
         """.trimIndent()
         val result = VideoSegmentParser.parse(raw)
         assertNotNull(result)
         assertEquals(VideoSegmentParser.MAX_DESC, result!!.desc.length)
+        assertTrue(result.desc.endsWith("…"))
+        assertFalse(result.desc.endsWith("、"))
         assertEquals(VideoSegmentParser.MAX_TAGS, result.tags.size)
         assertTrue(result.tags.none { it.length > 12 })
+    }
+
+    @Test
+    fun parserKeepsCompleteLongSentenceInsteadOfCuttingAtThirtyChars() {
+        // 复现视频帧描述被 30 字上限截成「…阿莫西林胶囊、。」的问题：44 字完整列举必须原样保留
+        val desc = "一张黑色桌子上摆放着四盒药，分别是替戈拉生片、阿莫西林胶囊、头孢克肟胶囊和奥美拉唑肠溶胶囊"
+        val result = VideoSegmentParser.parse("""{"desc":"$desc。","tags":["药","桌子"]}""")
+        assertNotNull(result)
+        assertEquals(desc, result!!.desc)
+        assertTrue(result.desc.length > 30)
+        assertEquals(listOf("药", "桌子"), result.tags)
+    }
+
+    @Test
+    fun parserTrimsDanglingSeparatorsAndCutsAtSentenceOrClauseBoundary() {
+        // 模型自己漏写结尾、留下悬空顿号/逗号时不把分隔符存成描述的结尾
+        val dangling = VideoSegmentParser.parse("""{"desc":"桌上有四盒药，分别是替戈拉生片、阿莫西林胶囊、","tags":[]}""")
+        assertNotNull(dangling)
+        assertEquals("桌上有四盒药，分别是替戈拉生片、阿莫西林胶囊", dangling!!.desc)
+
+        // 超过上限时在完整分句处截断并加省略号提示，不留下半句列举或悬空顿号
+        val first = "一张黑色桌子上摆放着四盒药，分别是替戈拉生片、阿莫西林胶囊、头孢克肟胶囊和奥美拉唑肠溶胶囊。"
+        val sentence = first + "另外画面右下角还能看到一杯水、一串钥匙、一本打开的书、一支黑色签字笔和一盏亮着的台灯"
+        val capped = VideoSegmentParser.parse("""{"desc":"$sentence","tags":["药"]}""")
+        assertNotNull(capped)
+        assertTrue(capped!!.desc.startsWith(first))
+        assertTrue(capped.desc.endsWith("…"))
+        assertTrue(capped.desc.length <= VideoSegmentParser.MAX_DESC)
+        assertFalse(capped.desc.endsWith("、…"))
+        assertFalse(capped.desc.endsWith("，…"))
+        assertEquals(VideoSegmentPrompts.PROMPT_VERSION, 2)
+        assertTrue(VideoSegmentPrompts.INSTRUCTION.contains("不超过60字"))
+        assertFalse(VideoSegmentPrompts.INSTRUCTION.contains("不超过30字"))
     }
 
     @Test

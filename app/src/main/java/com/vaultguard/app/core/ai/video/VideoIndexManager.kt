@@ -161,6 +161,21 @@ class VideoIndexManager(
             all.filter { it.isResumableAfterUnlock && it.videoId !in pausedByUser }
                 .sortedBy { it.updatedAt }
                 .forEach { enqueueInternal(it.videoId, it.durationMs, restart = false) }
+            // 提示词/模型升级后，已完成的旧索引描述不再可信：自动开关打开且档位足够时后台重建；
+            // 关闭自动或档位不足时保留旧索引，由视频 AI 分析弹窗提示用户手动点「重新分析」。
+            val version = modelVersion()
+            val promptVersion = VideoSegmentPrompts.PROMPT_VERSION
+            val autoAllowed = autoIndexEnabled() &&
+                tierProvider().let { it == AiTier.HIGH || it == AiTier.MEDIUM }
+            if (autoAllowed) {
+                all.filter {
+                    it.status == VideoIndexStatus.COMPLETED &&
+                        !it.pausedByUser &&
+                        it.isStale(version, promptVersion)
+                }
+                    .sortedBy { it.updatedAt }
+                    .forEach { enqueueInternal(it.videoId, it.durationMs, restart = true) }
+            }
         }
     }
 

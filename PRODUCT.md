@@ -1,9 +1,9 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.14.0（versionCode 31）
+> 当前版本：v1.14.1（versionCode 32）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
-> 最后更新：2026-12-30。
+> 最后更新：2026-12-31。
 
 ---
 
@@ -21,7 +21,7 @@
 
 ---
 
-## 2. 当前功能范围（v1.14.0 已交付）
+## 2. 当前功能范围（v1.14.1 已交付）
 
 ### 2.1 解锁与主密码
 
@@ -151,6 +151,15 @@
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
 
+### 2.22 视频描述完整性与文件导入空间误判修复（v1.14.1）
+
+本轮修复两处用户反馈问题，不改动加密格式、权限与 `llmcore`：① 视频 AI 分析的画面描述被截成半句；② 首次导入加密文件提示“手机剩余空间不足”。
+
+- **视频描述完整性**：`VideoSegmentPrompts.INSTRUCTION` 由“不超过 30 字”改为要求客观完整、通顺完整句子、说清场景主体数量、列举物品写全不省略、不超过 60 字；`VideoSegmentParser.MAX_DESC` 30 → 80，`cleanDesc` 超长时 `cutDesc` 优先在完整句末截断、其次在分句处截断加 `…`，并清理结尾悬空的 `、，,；;：:`，`MAX_DESC` 内不再硬切半句；`VideoIndexer.DEFAULT_MAX_TOKENS` 96 → 160、`DEFAULT_TIMEOUT_MS` 60s → 90s（60 字描述 + JSON 结构 + 标签约 90~110 token）；`PROMPT_VERSION` 1 → 2，旧索引视为过期：`VideoIndexManager.onUnlocked` 在自动索引开关开启且档位 HIGH/MEDIUM 时对已完成但过期的索引后台 `restart=true` 重建，否则保留旧索引并由视频 AI 分析弹窗提示「画面描述规则已更新，点重新分析」。
+- **首次加密文件空间误判**：根因是 `vault/files` 目录在首次导入前未创建，`File.usableSpace` 对不存在的目录返回 0，旧预检 `filesDir.usableSpace < declaredSize + 32MiB` 把可用空间误判为 0，导致内部存储还有 46 GB 也提示空间不足（与内存无关，AI 自检看到的 2 GB 是 RAM）。新增 `core/file/FileSpace.kt`：`ensureDir` 先创建目录，`usableSpace` 逐级回退到已存在上级目录，全部测不到时返回 0；`hasEnoughSpace` 在空间未知时跳过预检、交给实际写入兜底；写入异常含 `ENOSPC` / `No space left` 时归入空间不足计数，其余才是读取/写入失败。
+- **测试与构建**：`VideoIndexModelsTest` +2（44 字完整药名列举原样保留、悬空顿号清理与超长按句截断；截断断言改为 ≤ `MAX_DESC` 且以省略号结尾并清理分隔符）、`VideoIndexerTest` 续跑/过期用例改用 `PROMPT_VERSION` 常量、`VideoIndexManagerTest` +2（过期完成索引自动重建；关闭自动索引时保留旧索引、手动重新分析后按新规则重建）、新增 `FileSpaceTest`（3 个：不存在嵌套目录先建再测不再误判、空间未知不拦路、ENOSPC 异常链归类）；JVM 单测 **319/319** 通过；`assembleRelease` 成功，APK versionCode 32 / versionName 1.14.1（13,751,475 字节，SHA-256 `127474941a387cea839a476c425404d687794461d255ef94676e0854dc15cf3d`），权限清单与签名证书不变。
+- **未做 / 待验证**：0.8B 模型在 60 字完整描述提示词下的真实输出质量与耗时需真机验证（解析与截断逻辑已由单测覆盖）。
+
 ### 2.21 两阶段域路由与低风险免确认（v1.14.0）
 
 本轮完成 P2 体验与稳定两项：① 工具路由两阶段化（先选域、再在域内 1~4 个工具里生成指令），降低 0.8B 小模型面对 12 个工具选错的概率并缩短提示词；② 低风险写操作免确认（设置页开关，默认关闭）。不新增存储文件、不新增权限、不改 llmcore / SYV1 / 备份格式。
@@ -263,6 +272,7 @@
 | v1.12.0 | `eb5efa0` | 加密文件域：SAF 多选导入、虚拟文件夹、按名/文件夹/类型检索、文件 4 工具、ZIP `files/` 备份 |
 | v1.13.0 | `e64be1a` | 本地 RAG：语料内存组装 + BM25/字符 bigram/覆盖度混合检索 + `ask_vault` + 来源卡与摘录降级 |
 | v1.14.0 | `f3cf746` | 两阶段域路由（规则选域 + 域内短提示词 + 歧义/LOW 退化 + 全量重试）与低风险免确认（`ToolRisk`，`auto_approve`，默认关闭） |
+| v1.14.1 | 见 Git 历史 | 视频描述完整性（60 字完整句、MAX_DESC 80、maxTokens 160、悬空分隔符清理、PROMPT_VERSION 2 自动/手动重建）与首次加密文件空间误判修复（`FileSpace`：目录先建再测、ENOSPC 归类） |
 
 当前交付物：
 
@@ -272,16 +282,17 @@
   - versionCode 31 / versionName 1.14.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
   - 权限：仅 `READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限、无 `CAMERA`
 - `D:\workbuddy工作区\个人密码保险箱\模型\Qwen3.5-0.8B\`：`Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782…21dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cf…a2453`）；需用户复制到手机后于 App 内导入（不随 APK，不参与备份）
-- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.14.0）
-- `VaultGuard\release-mapping\mapping-1.14.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
+- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.14.1）
+- `VaultGuard\release-mapping\mapping-1.14.1.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
 
 ---
 
-## 4. 当前阶段目标（v1.14.0 已交付 → v1.15.0 待确认）
+## 4. 当前阶段目标（v1.14.1 已修复交付 → v1.15.0 待确认）
 
-v1.14.0 已完成并交付（单测 312/312，APK 已归档并推送 `origin main` 提交 `f3cf746`）。当前阶段两件事：
+v1.14.1 已修复两处用户反馈问题并交付（单测 319/319，APK 已归档并推送 `origin main`）；上一版 v1.14.0 见提交 `f3cf746`。当前阶段两件事：
 
 1. **真机验证（用户侧）**：
+   - 复验 v1.14.1 两项修复：视频 AI 描述是否完整通顺（含列举四盒药等场景）、旧视频是否自动/手动按新规则重建；首次导入加密文件（含大文件）是否成功且剩余空间判断正确；
    - 本地 0.8B 模型在 v1.14.0 两阶段路由下的实际表现：域内短提示词选对率、单次规划耗时（与 v1.13.0 对比）、低风险免确认开关开启/关闭时 `update_tags` / `add_to_album` / `rename_file` 的确认卡与「最近操作」里的 `auto_approve` 审计；
    - v1.9.7 起的视频 AI 索引、v1.11.0 笔记、v1.12.0 文件、v1.13.0 RAG 回答与来源卡的真实话术回归；
    - 旧数据/旧备份从 v1.13.0 覆盖升级后仍可解锁，原有条目/媒体/笔记/文件/聊天记录/自检档案不缺。
@@ -297,7 +308,7 @@ v1.14.0 已完成并交付（单测 312/312，APK 已归档并推送 `origin mai
 
 | 优先级 | 方向 | 目标 | 说明 / 关键工作 |
 |---|---|---|---|
-| P0 | 真机反馈修复与验证 | v1.14.0 收口 | 优先于任何新功能；重点验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
+| P0 | 真机反馈修复与验证 | v1.14.1 收口 | 优先于任何新功能；先复验视频描述完整性与首次加密文件空间判断，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
 | P0 | 本地 AI 提速（纯 Kotlin） | 高频只读句 0 模型等待、规划更快 | 只读规则直达、域内示例按需裁剪、规划决策 LRU 缓存、自检 v2（预填充/解码分开计时）、重试提示词精简（详见 AI_EFFICIENCY.md A1~A6） |
 | P1 | 原生推理优化 | 预填充/超时/线程全面优化 | 遇换行即停、超时真正取消、线程按设备自选、提示词前缀 KV 复用、计时回传；需改 `llmcore`/`llm_bridge.cpp` 并重编 `libvaultllm.so`（B1~B7） |
 | P1 | 质量可度量 | 每次改动可回归 | 60~100 条仿真标注集（JVM 语料 + 可选真机「AI 基准」）；追问选项化 |
