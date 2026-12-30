@@ -1,12 +1,17 @@
 package com.vaultguard.app.core.ai.action
 
+import com.vaultguard.app.core.ai.tools.ArgType
+import com.vaultguard.app.core.ai.tools.ToolRegistry
+import com.vaultguard.app.core.ai.tools.ToolSpec
+
 /**
- * ActionPlanner 的提示词（v1.9.6 起精简为「一行指令」格式）：
+ * ActionPlanner 的提示词（v1.9.6 起精简为「一行指令」格式；v1.10 起「可用工具」列表从 ToolRegistry 派生）：
  * 本地 0.8B 模型逐 token 生成较慢，旧版长说明 + 6 个长示例既有较重的预填充，
  * 又要求输出约 50 token 的完整 JSON，一次对话常要等约 10 秒。
  * 现改为：
  * - 精简说明 + 4 个短示例（预算档位内继续裁剪示例数量）；
  * - 模型只输出一行 `工具|参数=值|参数=值`（约 8~15 token）；
+ * - 工具说明行来自各 ToolSpec.guide（未配置时按名称/参数/描述自动生成），新增工具无需改提示词；
  * - 仍兼容完整 JSON 输出（[ActionPlanParser] 会兜底解析，便于测试与模型偶发输出）。
  */
 object ActionPrompts {
@@ -14,22 +19,39 @@ object ActionPrompts {
     /** 单次规划生成 token 的硬上限（配合 AiBudget.maxTokens 使用） */
     const val MAX_TOKENS = 96
 
-    /** 工具与参数约束说明（与 ActionPlanParser / ToolRegistry 的校验保持一致） */
-    val TOOL_GUIDE: String = """
-你是本地保险箱「私语」的指令解析器。把用户的话转成一行指令，只输出这一行，不要解释、不要输出 JSON。
+    /** 默认注册表下的工具与参数约束说明（兼容旧引用） */
+    val TOOL_GUIDE: String
+        get() = buildToolGuide(ToolRegistry.createDefault())
 
-指令格式：工具|参数=值|参数=值
-可用工具：
-- search_accounts|query=名称 ：查账号/密码/银行卡/证件，query 是条目或网站名称，不要带“密码、账号、用户名”等词
-- search_media|mediaType=photo|query=关键词|timeRange=last_week ：找照片或视频；mediaType 可选 photo/video/any，timeRange 可选 today/last_week/last_month/last_year/all（不需要的参数可省略）
-- update_tags|mediaIds=m-1,m-2|add=标签|remove=标签 ：给图片/视频加或去标签，mediaIds 只能用用户原话里出现的 ID
-- unknown ：与保险箱无关、要改密码/删条目/转账付款，或拿不准时
+    fun buildToolGuide(registry: ToolRegistry): String = buildString {
+        appendLine("你是本地保险箱「私语」的指令解析器。把用户的话转成一行指令，只输出这一行，不要解释、不要输出 JSON。")
+        appendLine()
+        appendLine("指令格式：工具|参数=值|参数=值")
+        appendLine("可用工具：")
+        registry.plannerVisible().forEach { spec ->
+            appendLine(spec.guide ?: defaultGuideLine(spec))
+        }
+        appendLine("- unknown ：与保险箱无关、要改密码/删条目/转账付款，或拿不准时")
+        appendLine()
+        appendLine("规则：")
+        appendLine("- 用户问某个网站或条目的“密码、账号、账号密码、用户名”时，用 search_accounts，query 只保留名称，例如“文档中台密码”→ search_accounts|query=文档中台。")
+        appendLine("- 找照片或视频用 search_media；打标签用 update_tags。")
+        appendLine("- 只输出一行，不要输出解释、不要用代码块。")
+    }.trimEnd()
 
-规则：
-- 用户问某个网站或条目的“密码、账号、账号密码、用户名”时，用 search_accounts，query 只保留名称，例如“文档中台密码”→ search_accounts|query=文档中台。
-- 找照片或视频用 search_media；打标签用 update_tags。
-- 只输出一行，不要输出解释、不要用代码块。
-""".trimIndent()
+    /** 新工具未提供 guide 时的自动说明行：工具名|参数=占位 … ：描述 */
+    private fun defaultGuideLine(spec: ToolSpec): String {
+        val args = spec.argSchema.entries.joinToString("|") { (name, type) ->
+            val placeholder = when (type) {
+                ArgType.INT -> "数字"
+                ArgType.STRING_LIST -> "多个值用逗号分隔"
+                ArgType.STRING -> spec.argChoices[name]?.firstOrNull() ?: "值"
+            }
+            "$name=$placeholder"
+        }
+        val signature = if (args.isEmpty()) spec.name else "${spec.name}|$args"
+        return "- $signature ：${spec.description}"
+    }
 
     /** 4 个短示例：查条目密码、找照片、加标签、不支持意图 */
     val FEW_SHOT_EXAMPLES: List<String> = listOf(
@@ -61,8 +83,12 @@ object ActionPrompts {
     fun sanitizeUserText(text: String): String =
         text.replace(Regex("[\\p{Cntrl}&&[^\\n\\t]]"), " ").trim().take(300)
 
-    fun buildUserPrompt(userText: String, fewShotCount: Int = FEW_SHOT_EXAMPLES.size): String = buildString {
-        append(TOOL_GUIDE)
+    fun buildUserPrompt(
+        userText: String,
+        fewShotCount: Int = FEW_SHOT_EXAMPLES.size,
+        registry: ToolRegistry = ToolRegistry.createDefault()
+    ): String = buildString {
+        append(buildToolGuide(registry))
         val shots = fewShot(fewShotCount)
         if (shots.isNotBlank()) {
             append("\n\n")
@@ -77,9 +103,10 @@ object ActionPrompts {
         userText: String,
         previousOutput: String,
         reason: String,
-        fewShotCount: Int = FEW_SHOT_EXAMPLES.size
+        fewShotCount: Int = FEW_SHOT_EXAMPLES.size,
+        registry: ToolRegistry = ToolRegistry.createDefault()
     ): String = buildString {
-        append(TOOL_GUIDE)
+        append(buildToolGuide(registry))
         val shots = fewShot(fewShotCount)
         if (shots.isNotBlank()) {
             append("\n\n")

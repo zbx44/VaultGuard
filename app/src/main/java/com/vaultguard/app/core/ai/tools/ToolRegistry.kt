@@ -10,9 +10,10 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /**
- * 工具注册中心：
- * - [validate] 校验工具存在性与参数白名单 / 范围，并返回规范化后的参数；
- * - 规划阶段（ActionPlanParser）只接受 3 个白名单工具，其余工具（回收站删除、加相册）仅由结果卡/确认卡触发；
+ * 工具注册中心（spec 驱动）：
+ * - [validate] 按 ToolSpec.argSchema 校验参数白名单并做业务范围规范化，返回规范化后的参数；
+ * - 规划阶段（ActionPlanParser）只接受 plannerVisible 的工具，且参数约束同样从 ToolSpec 派生；
+ * - 确认卡目标与文案由 ToolSpec.resolveTargets / confirmSummary 提供，执行器不感知具体工具；
  * - 新增工具：写一个 ToolSpec 并加入 [createDefault] 即可，执行函数只允许调用 [VaultService]。
  */
 class ToolRegistry(specs: List<ToolSpec>) {
@@ -32,51 +33,31 @@ class ToolRegistry(specs: List<ToolSpec>) {
     /** 校验并规范化参数；失败返回中文原因，不抛异常 */
     fun validate(toolName: String, args: ActionArgs): ToolValidation {
         val spec = spec(toolName) ?: return ToolValidation.Invalid("未知工具：$toolName")
-        val extra = usedFields(args) - spec.argSchema.keys
-        if (extra.isNotEmpty()) {
-            return ToolValidation.Invalid("工具 $toolName 不支持参数：${extra.joinToString("、")}")
+        val unknown = args.fieldNames() - spec.argSchema.keys
+        if (unknown.isNotEmpty()) {
+            return ToolValidation.Invalid("工具 $toolName 不支持参数：${unknown.joinToString("、")}")
         }
         return try {
-            ToolValidation.Ok(
-                when (toolName) {
-                    TOOL_SEARCH_ACCOUNTS -> normalizeAccountArgs(args)
-                    TOOL_SEARCH_MEDIA -> normalizeMediaArgs(args)
-                    TOOL_UPDATE_TAGS -> normalizeUpdateTagsArgs(args)
-                    TOOL_ADD_TO_ALBUM -> normalizeAddToAlbumArgs(args)
-                    TOOL_TRASH_MEDIA -> normalizeTrashArgs(args)
-                    TOOL_CREATE_ACCOUNT -> normalizeCreateAccountArgs(args)
-                    else -> throw IllegalArgumentException("未知工具：$toolName")
-                }
-            )
+            val normalized = when (toolName) {
+                TOOL_SEARCH_ACCOUNTS -> normalizeAccountArgs(args)
+                TOOL_SEARCH_MEDIA -> normalizeMediaArgs(args)
+                TOOL_UPDATE_TAGS -> normalizeUpdateTagsArgs(args)
+                TOOL_ADD_TO_ALBUM -> normalizeAddToAlbumArgs(args)
+                TOOL_TRASH_MEDIA -> normalizeTrashArgs(args)
+                TOOL_CREATE_ACCOUNT -> normalizeCreateAccountArgs(args)
+                else -> normalizeGenericArgs(spec, args)
+            }
+            spec.validateArgs?.invoke(normalized)?.let { return ToolValidation.Invalid(it) }
+            ToolValidation.Ok(normalized)
         } catch (t: IllegalArgumentException) {
             ToolValidation.Invalid(t.message ?: "参数不合法")
         }
     }
 
-    private fun usedFields(args: ActionArgs): Set<String> = buildSet {
-        if (args.query != null) add("query")
-        if (args.tag != null) add("tag")
-        if (args.limit != null) add("limit")
-        if (args.mediaType != null) add("mediaType")
-        if (args.timeRange != null) add("timeRange")
-        if (args.albumId != null) add("albumId")
-        if (args.tags != null) add("tags")
-        if (args.mediaIds != null) add("mediaIds")
-        if (args.add != null) add("add")
-        if (args.remove != null) add("remove")
-        if (args.album != null) add("album")
-        if (args.itemType != null) add("itemType")
-        if (args.title != null) add("title")
-        if (args.username != null) add("username")
-        if (args.password != null) add("password")
-        if (args.url != null) add("url")
-        if (args.bankName != null) add("bankName")
-        if (args.branchName != null) add("branchName")
-        if (args.cardNumber != null) add("cardNumber")
-        if (args.cardHolder != null) add("cardHolder")
-        if (args.realName != null) add("realName")
-        if (args.idNumber != null) add("idNumber")
-        if (args.note != null) add("note")
+    /** 未内置专用规范化器的新工具：按 ToolSpec.requiredArgs 做必填校验（其余约束由 argSchema 与 validateArgs 保证） */
+    private fun normalizeGenericArgs(spec: ToolSpec, args: ActionArgs): ActionArgs {
+        spec.requiredArgs.forEach { name -> require(args.value(name) != null) { "$name 不能为空" } }
+        return args
     }
 
     private fun normalizeAccountArgs(args: ActionArgs): ActionArgs {
@@ -87,7 +68,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         val tag = args.tag?.trim()?.takeIf { it.isNotEmpty() }
         require(tag == null || tag.length <= 30) { "tag 不能超过 30 字" }
         require(args.limit == null || args.limit in 1..50) { "limit 必须在 1~50 之间" }
-        return ActionArgs(query = query, tag = tag, limit = args.limit ?: 10)
+        return args.copy(query = query, tag = tag, limit = args.limit ?: 10)
     }
 
     private fun normalizeMediaArgs(args: ActionArgs): ActionArgs {
@@ -101,7 +82,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         require(albumId == null || albumId.length <= 40) { "albumId 不能超过 40 字" }
         val tags = normalizeTags(args.tags)
         require(args.limit == null || args.limit in 1..50) { "limit 必须在 1~50 之间" }
-        return ActionArgs(
+        return args.copy(
             query = query,
             limit = args.limit ?: 20,
             mediaType = mediaType,
@@ -118,7 +99,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         require(add.isNotEmpty() || remove.isNotEmpty()) { "至少需要 add 或 remove 之一" }
         val overlap = add.intersect(remove.toSet())
         require(overlap.isEmpty()) { "同一个标签不能既添加又删除：${overlap.joinToString("、")}" }
-        return ActionArgs(mediaIds = ids, add = add.ifEmpty { null }, remove = remove.ifEmpty { null })
+        return args.copy(mediaIds = ids, add = add.ifEmpty { null }, remove = remove.ifEmpty { null })
     }
 
     private fun normalizeAddToAlbumArgs(args: ActionArgs): ActionArgs {
@@ -126,12 +107,12 @@ class ToolRegistry(specs: List<ToolSpec>) {
         val album = args.album?.trim().orEmpty()
         require(album.isNotEmpty()) { "album 不能为空" }
         require(album.length <= 40) { "album 不能超过 40 字" }
-        return ActionArgs(mediaIds = ids, album = album)
+        return args.copy(mediaIds = ids, album = album)
     }
 
     private fun normalizeTrashArgs(args: ActionArgs): ActionArgs {
         val ids = normalizeIds(args.mediaIds, "mediaIds")
-        return ActionArgs(mediaIds = ids)
+        return args.copy(mediaIds = ids)
     }
 
     /** 新增个人信息条目：只接受从图片识别得到的字段，校验范围并补全默认标题 */
@@ -169,7 +150,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 ?.takeIf { it.isNotEmpty() } ?: "其他备注"
             else -> username ?: "账号信息"
         }
-        return ActionArgs(
+        return args.copy(
             itemType = type,
             title = finalTitle.take(80),
             username = username,
@@ -228,6 +209,9 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     ),
                     readOnly = true,
                     needConfirm = false,
+                    guide = "- search_accounts|query=名称 ：查账号/密码/银行卡/证件，query 是条目或网站名称，不要带“密码、账号、用户名”等词",
+                    argMaxLengths = mapOf("query" to 60, "tag" to 30),
+                    argIntRanges = mapOf("limit" to 1..50),
                     execute = { args, service -> executeSearchAccounts(args, service) }
                 ),
                 ToolSpec(
@@ -245,6 +229,12 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     ),
                     readOnly = true,
                     needConfirm = false,
+                    guide = "- search_media|mediaType=photo|query=关键词|timeRange=last_week ：找照片或视频；mediaType 可选 photo/video/any，timeRange 可选 today/last_week/last_month/last_year/all（不需要的参数可省略）",
+                    argMaxLengths = mapOf("query" to 60, "albumId" to 40),
+                    argChoices = mapOf("mediaType" to MEDIA_TYPES, "timeRange" to TIME_RANGES),
+                    argIntRanges = mapOf("limit" to 1..50),
+                    argListItemMax = mapOf("tags" to 20),
+                    argListMaxSize = mapOf("tags" to 20),
                     execute = { args, service -> executeSearchMedia(args, service) }
                 ),
                 ToolSpec(
@@ -260,9 +250,21 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     readOnly = false,
                     needConfirm = true,
                     reversible = true,
+                    guide = "- update_tags|mediaIds=m-1,m-2|add=标签|remove=标签 ：给图片/视频加或去标签，mediaIds 只能用用户原话里出现的 ID",
+                    argListItemMax = mapOf("add" to 20, "remove" to 20),
+                    argListMaxSize = mapOf("mediaIds" to 50, "add" to 20, "remove" to 20),
+                    validateArgs = { args ->
+                        when {
+                            args.mediaIds.isNullOrEmpty() -> "update_tags 缺少 mediaIds"
+                            args.add.isNullOrEmpty() && args.remove.isNullOrEmpty() -> "update_tags 需要 add 或 remove"
+                            else -> null
+                        }
+                    },
+                    resolveTargets = { args, service -> resolveMediaTargets(args, service) },
+                    confirmSummary = { args, targets -> summarizeUpdateTags(args, targets) },
                     execute = { args, service -> executeUpdateTags(args, service) }
                 ),
-                // 以下两个工具只由结果卡/确认卡触发，ActionPlanParser 的规划白名单不含它们
+                // 以下两个工具只由结果卡/确认卡触发，不在规划阶段暴露给模型
                 ToolSpec(
                     name = TOOL_ADD_TO_ALBUM,
                     description = "把图片/视频加入指定相册（写操作，必须用户确认后执行）",
@@ -277,6 +279,11 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     reversible = true,
                     plannerVisible = false,
                     stage = ToolStage.EXECUTE,
+                    argMaxLengths = mapOf("album" to 40),
+                    resolveTargets = { args, service -> resolveMediaTargets(args, service) },
+                    confirmSummary = { args, targets ->
+                        "把 ${targets.size} 个媒体加入相册「${args.album.orEmpty()}」：${formatTargets(targets)}"
+                    },
                     execute = { args, service -> executeAddToAlbum(args, service) }
                 ),
                 ToolSpec(
@@ -290,9 +297,13 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     reversible = true,
                     plannerVisible = false,
                     stage = ToolStage.EXECUTE,
+                    resolveTargets = { args, service -> resolveMediaTargets(args, service) },
+                    confirmSummary = { _, targets ->
+                        "把 ${targets.size} 个媒体移入回收站（可恢复）：${formatTargets(targets)}"
+                    },
                     execute = { args, service -> executeTrash(args, service) }
                 ),
-                // 由聊天里的图片识别结果触发（ActionPlanParser 规划白名单不含此工具）
+                // 由聊天里的图片识别结果触发（不在规划阶段暴露给模型）
                 ToolSpec(
                     name = TOOL_CREATE_ACCOUNT,
                     description = "把图片识别出的信息新增为个人信息条目（写操作，必须用户确认后执行）",
@@ -317,10 +328,68 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     reversible = false,
                     plannerVisible = false,
                     stage = ToolStage.EXECUTE,
+                    argMaxLengths = mapOf(
+                        "title" to 80, "username" to 120, "password" to 200, "url" to 300,
+                        "bankName" to 60, "branchName" to 80, "cardNumber" to 64,
+                        "cardHolder" to 60, "realName" to 60, "idNumber" to 40, "note" to 500
+                    ),
+                    auditExcludedArgs = ActionArgs.SENSITIVE_SUMMARY_ARGS,
+                    resolveTargets = { _, _ -> emptyList() },
+                    confirmSummary = { args, _ -> summarizeCreateAccount(args) },
                     execute = { args, service -> executeCreateAccount(args, service) }
                 )
             )
         )
+
+        /** 媒体类写操作默认的目标解析：按 mediaIds 查询名称，查不到时回退为 ID */
+        private suspend fun resolveMediaTargets(args: ActionArgs, service: VaultService): List<ToolTarget> {
+            val ids = args.mediaIds.orEmpty()
+            val media = runCatching { service.mediaByIds(ids) }.getOrDefault(emptyList())
+            val nameById = media.associate { it.id to it.name }
+            return ids.map { ToolTarget(it, nameById[it] ?: it) }
+        }
+
+        private fun formatTargets(targets: List<ToolTarget>): String = when {
+            targets.isEmpty() -> "0 个对象"
+            targets.size <= 3 -> targets.joinToString("、") { it.label }
+            else -> targets.take(3).joinToString("、") { it.label } + " 等 ${targets.size} 个"
+        }
+
+        private fun summarizeUpdateTags(args: ActionArgs, targets: List<ToolTarget>): String = buildString {
+            append("为 ${targets.size} 个媒体")
+            if (!args.add.isNullOrEmpty()) append("添加标签「${args.add.joinToString("、")}」")
+            if (!args.remove.isNullOrEmpty()) {
+                if (!args.add.isNullOrEmpty()) append("，")
+                append("移除标签「${args.remove.joinToString("、")}」")
+            }
+            append("：").append(formatTargets(targets))
+        }
+
+        /** 确认卡文案：只展示类型、标题与「是否填写」，绝不显示密码/完整卡号/完整证件号 */
+        private fun summarizeCreateAccount(args: ActionArgs): String {
+            val typeLabel = when (args.itemType) {
+                "card" -> "银行卡"
+                "identity" -> "身份信息"
+                "note" -> "其他备注"
+                else -> "账号密码"
+            }
+            val title = args.title.orEmpty().ifBlank { "未命名条目" }
+            val details = buildList {
+                args.username?.takeIf { it.isNotBlank() }?.let { add("账号：$it") }
+                args.password?.takeIf { it.isNotBlank() }?.let { add("密码：已识别（确认后加密保存）") }
+                args.url?.takeIf { it.isNotBlank() }?.let { add("网址：$it") }
+                args.bankName?.takeIf { it.isNotBlank() }?.let { add("银行：$it") }
+                args.branchName?.takeIf { it.isNotBlank() }?.let { add("开户行：$it") }
+                args.cardNumber?.takeIf { it.isNotBlank() }?.let { add("卡号尾号：${it.takeLast(4)}") }
+                args.cardHolder?.takeIf { it.isNotBlank() }?.let { add("持卡人：$it") }
+                args.realName?.takeIf { it.isNotBlank() }?.let { add("姓名：$it") }
+                args.idNumber?.takeIf { it.isNotBlank() }?.let { add("证件号：已识别（确认后加密保存）") }
+                args.note?.takeIf { it.isNotBlank() }?.let { add("备注：已填写") }
+            }.joinToString("；")
+            val missingAccount = args.itemType == "password" && args.username.isNullOrBlank()
+            val hint = if (missingAccount) "（未确认登录账号，可保存后在条目里补充）" else ""
+            return "在「个人信息」新增一条${typeLabel}「$title」" + if (details.isNotEmpty()) "（$details）" else "" + hint
+        }
 
         private suspend fun executeSearchAccounts(args: ActionArgs, service: VaultService): ToolExecution {
             val query = AccountQuery(query = args.query, tag = args.tag, limit = args.limit ?: 10)

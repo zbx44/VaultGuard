@@ -1,6 +1,8 @@
 package com.vaultguard.app.core.ai.tools
 
-/** 工具领域；NOTE / FILE / RAG 为后续扩展预留，本轮不实现 */
+import com.vaultguard.app.core.ai.action.ActionArgs
+
+/** 工具领域；NOTE / FILE / RAG 为后续扩展（v1.11~v1.13）使用 */
 enum class ToolDomain { ACCOUNT, MEDIA, NOTE, FILE, RAG }
 
 /** 两阶段路由：PLAN 阶段可被 ActionPlanner 暴露给模型；EXECUTE 阶段只由结果卡/确认卡/人工入口触发 */
@@ -28,7 +30,7 @@ sealed interface ResultCardData {
 data class PendingAction(
     val confirmationId: String,
     val tool: String,
-    val args: com.vaultguard.app.core.ai.action.ActionArgs,
+    val args: ActionArgs,
     val summary: String,
     val affectedIds: List<String>,
     val affectedLabels: List<String>,
@@ -38,9 +40,13 @@ data class PendingAction(
     val actor: AuditActor = AuditActor.AI
 )
 
+/** 写操作确认卡上展示的目标对象（id 参与审计的对象 ID，label 用于确认卡文案） */
+data class ToolTarget(val id: String, val label: String)
+
 /**
- * 工具元数据。新增工具：在 [ToolRegistry] 中定义 ToolSpec（名称、领域、关键词、参数 schema、只读/需确认、
- * 执行函数）并注册即可；ActionPlanParser 的规划白名单仅开放给模型可理解的少量工具。
+ * 工具元数据（spec 驱动工具链的核心）：
+ * 新增工具：定义 ToolSpec 并注册进 [ToolRegistry] 即可 —— 参数白名单、取值约束、必填/业务校验、
+ * 提示词说明行、确认卡目标与摘要、审计排除项全部从这里派生，解析器/执行器/规划器不再写死工具名。
  */
 data class ToolSpec(
     val name: String,
@@ -54,12 +60,35 @@ data class ToolSpec(
     /** 是否在规划阶段暴露给模型；第二轮工具（如删除/加相册）只由结果卡触发 */
     val plannerVisible: Boolean = true,
     val stage: ToolStage = ToolStage.PLAN,
-    val execute: suspend (com.vaultguard.app.core.ai.action.ActionArgs, VaultService) -> ToolExecution
+    /** 提示词中的工具说明行；为空时按名称、参数与 description 自动生成 */
+    val guide: String? = null,
+    /** 字符串参数最大长度（默认 60） */
+    val argMaxLengths: Map<String, Int> = emptyMap(),
+    /** 枚举型字符串参数的可选值（比较前转小写） */
+    val argChoices: Map<String, Set<String>> = emptyMap(),
+    /** 整数参数范围（默认 1..50） */
+    val argIntRanges: Map<String, IntRange> = emptyMap(),
+    /** 列表参数单元素最大长度（默认 64）与最大项数（默认 50） */
+    val argListItemMax: Map<String, Int> = emptyMap(),
+    val argListMaxSize: Map<String, Int> = emptyMap(),
+    /** 允许包含路径/斜杠等字符的文本参数（如笔记正文）；默认拒绝 content:// 与 /storage/ 等值 */
+    val allowPathLikeArgs: Set<String> = emptySet(),
+    /** 必填参数名 */
+    val requiredArgs: List<String> = emptyList(),
+    /** 跨字段业务校验：返回中文原因，null 表示通过（解析阶段与执行前校验共用） */
+    val validateArgs: ((ActionArgs) -> String?)? = null,
+    /** 审计摘要中不记录的参数名（正文等；敏感字段名已默认排除） */
+    val auditExcludedArgs: Set<String> = emptySet(),
+    /** 确认卡目标解析；为空时按 mediaIds 查询媒体名称 */
+    val resolveTargets: (suspend (ActionArgs, VaultService) -> List<ToolTarget>)? = null,
+    /** 确认卡摘要文案；为空时使用默认「description：目标列表」 */
+    val confirmSummary: ((ActionArgs, List<ToolTarget>) -> String)? = null,
+    val execute: suspend (ActionArgs, VaultService) -> ToolExecution
 )
 
 /** 参数校验结果：Ok 携带规范化后的参数 */
 sealed interface ToolValidation {
-    data class Ok(val args: com.vaultguard.app.core.ai.action.ActionArgs) : ToolValidation
+    data class Ok(val args: ActionArgs) : ToolValidation
     data class Invalid(val message: String) : ToolValidation
 }
 

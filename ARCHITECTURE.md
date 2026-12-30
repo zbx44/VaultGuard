@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.10（versionCode 26）
+> 版本基线：v1.10.0（versionCode 27）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -683,6 +683,14 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 ### 新增媒体类型
 在 `MediaKind` 增加常量；`EncryptedMediaStore` 已有 `suffix` 与通用 `fileFor`；在 `VaultRepository` 增加对应 `add…FromUris` 与 `…Entries`；如需流式加密可复用 `VideoCrypto` 的分块思路；别忘了 `EncryptedMediaStore.delete`、备份打包/还原与 `Import` 清理分支。
 
+### 新增 AI 工具（v1.10 起 spec 驱动）
+1. 在 `core/ai/tools/ToolRegistry.createDefault()` 中新增一个 `ToolSpec`：声明 `name/description/domain/keywords`、`argSchema`（参数名 → `ArgType`）、`readOnly/needConfirm/reversible`；需要时补充 `argMaxLengths / argChoices / argIntRanges / argListItemMax / argListMaxSize / allowPathLikeArgs / requiredArgs / validateArgs / guide`。
+2. 新域参数优先用 `ActionArgs.extra` + `withValue/text/items` 读写（或给 `ActionArgs` 加具名字段，但无需改解析器）；不要绕过 `VaultService` 直接碰路径、密钥或加密参数。
+3. 写工具必须 `readOnly=false, needConfirm=true`，通过 `resolveTargets` 返回受影响对象（`ToolTarget(id,label)`）并用 `confirmSummary` 生成确认卡文案；正文等长文本在 `auditExcludedArgs` 中排除审计。
+4. 仅执行阶段的工具（结果卡/确认卡触发）设 `plannerVisible=false, stage=EXECUTE`；规划阶段可用的工具设默认值并在 `guide` 给出简洁的一行说明（新工具会按注册表自动进入提示词）。
+5. 新资产域的存储与内存缓存：加密文件放 `store.rootDir` 对应子目录并采用「密文临时文件 + fsync + rename」原子写；内存缓存必须在 `VaultRepository` 的 `init` 块通过 `domainMemory.register("<domain>") { ... }` 登记清理动作；备份打包/导入与删除资产时的同步清理不要遗漏。
+6. 补 JVM 单测：工具参数校验（`ToolRegistryTest`）、规划解析（`ActionPlanParserTest/ActionPlannerTest` 可用自定义 `ToolRegistry` 注入只属于测试的 spec）、写操作确认与审计不泄漏（`ToolExecutorTest`）。
+
 ### 其他应用复用本地 LLM
 1. 本地发布 `:llmcore` AAR（`./gradlew :llmcore:assembleRelease`，产物在 `llmcore/build/outputs/aar/`），或直接把 `llmcore/` 作为源码模块引入目标工程。
 2. 目标工程 `implementation(project(":llmcore"))` 或 `implementation(files("libs/llmcore-release.aar"))`；依赖 `kotlinx-coroutines-android`；`:llm` 进程服务已由库 Manifest 自动合并，无需手动声明。
@@ -899,6 +907,15 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **自动写入正式标签**：`VideoIndexManager.process` 在 `indexer.run` 返回 `COMPLETED` 且 `videoTagSuggestions` 非空时自动调用 `applyVideoTags`（`AppContainer` 注入 `repository.updateMediaTags(listOf(videoId), tags, emptyList())`），失败静默不影响索引；`applySuggestions` 保留为手动重写接口。视频卡片 `VideoIndexStatusRow` 去掉「应用建议标签」按钮，改为接收 `tags` 并展示「标签：…」；`VideoAiAnalysisDialog` 新增 `videoTags` 参数展示当前视频标签，移除 `onApplySuggestions`。
 - **播放器设置与标签编辑**：`VideoPlayerSettingsDialog` 移除 `playbackSpeed/onSpeedChange` 与倍速 `FilterChip` 行（顶栏下拉为唯一入口），新增 `tags` 与 `onOpenTags`，以 `SettingsEntry` 渲染「查看 AI 分析 / 查看标签」两项；新增 `VideoTagsDialog`（`InputChip` 删除已有标签、`OutlinedTextField` 新增、保存时并入未提交输入，上限 20 个 / 每个 20 字），`VideoPlayerScreen` 新增 `onUpdateTags` 与 `tagsDialogOpen`，`VaultApp` 绑定 `VaultViewModel.updateVideoTags`；`VaultViewModel.applyVideoTagSuggestions` 移除，由 `updateVideoTags(entry, tags)`（按差异计算 add/remove 调 `repository.updateMediaTags`）替代。
 - **测试**：`VideoIndexManagerTest` 新增 `completedIndexAutoAppliesAggregatedTagsWithoutManualConfirm`，验证索引完成即自动写入聚合标签且仅写一次。
+
+### 14.12 工具链 spec 驱动与统一缓存清理（v1.10.0）
+
+- **ToolSpec 扩展**：`core/ai/tools/ToolModels.kt` 的 `ToolSpec` 新增 `guide/argMaxLengths/argChoices/argIntRanges/argListItemMax/argListMaxSize/allowPathLikeArgs/requiredArgs/validateArgs/auditExcludedArgs/resolveTargets/confirmSummary` 与 `ToolTarget(id,label)`；`ToolRegistry.createDefault()` 为 6 个现有工具补齐这些声明（`search_accounts/search_media/update_tags` 的 `guide` 保持原提示词文案不变，其余新工具未提供 `guide` 时由 `ActionPrompts.defaultGuideLine` 自动生成）。
+- **解析与规划泛化**：`ActionPlanParser.parse(raw, registry)` 的工具集、参数 schema、类型/长度/枚举/范围/列表约束全部来自 `ToolRegistry.plannerVisible()`；`Intent` 改为 `@JvmInline value class Intent(val name: String)`（`ofTool/parse`，`UNKNOWN` 为无工具），`parseJson` 中 `intent` 与 `tool` 必须一致。`ActionPlanner` 新增构造参数 `registry`，提示词与解析共享同一注册表；`decide` 改为 `registry.spec(tool)?.takeIf { it.plannerVisible }` 才可执行，`needConfirm = !spec.readOnly && spec.needConfirm`，彻底移除 `tool != "update_tags"` 的只读猜测；`clarifyQuestion` 按 `intent.name` 匹配并带默认文案。
+- **ActionArgs 通用参数**：`ActionModels.kt` 新增 `ArgValue`（`Text/Number/Items`）与 `ActionArgs.extra`，提供 `value/text/number/items/withValue/fieldNames/summary(excluded)`；`summary()` 默认排除 `SENSITIVE_SUMMARY_ARGS`（username/password/url/bankName/branchName/cardNumber/cardHolder/realName/idNumber/note/content/text/body），工具可通过 `auditExcludedArgs` 追加；`extra` 中未在具名字段登记的键按名称排序输出摘要。`ToolRegistry.validate` 用 `args.fieldNames() - spec.argSchema.keys` 判越界，新增工具走 `normalizeGenericArgs`（requiredArgs 必填）+ `spec.validateArgs` 业务校验，现有 6 个工具的专用规范化器改为 `args.copy(...)` 保留 `extra`。
+- **确认卡与审计**：`ToolExecutor.prepareWrite` 使用 `spec.resolveTargets`（媒体类工具统一走 `ToolRegistry.resolveMediaTargets`，`create_account` 返回空目标）与 `spec.confirmSummary`（原 `summarize` 的 switch 与 `summarizeCreateAccount` 逻辑移入 `ToolRegistry`）；`ToolExecutor` 不再引用任何 `ToolRegistry.TOOL_*` 常量。
+- **DomainMemory**：新增 `core/storage/DomainMemory.kt`（`register/clearAll/domains`，单域异常被收集返回、不阻断其他域）；`VaultRepository` 新增 `val domainMemory = DomainMemory()`，`init` 块登记 `vault`（`cachedFile/indexCache/thumbBackfillFailed`）与 `video-index`（`videoIndexCache`），`lock()` 与 `importFromUri()` 统一调用 `domainMemory.clearAll()`（导入流程在清理后再写回新 `cachedFile`）。后续笔记全文索引、RAG 索引内存缓存必须在该 `init` 块登记清理动作。
+- **测试与构建**：新增 `core/storage/DomainMemoryTest.kt`（3 项）；`ToolExecutorTest` 新增 `genericWriteToolUsesSpecTargetsSummaryAndAuditExclusions`、`genericWriteToolRejectsUnregisteredArgsAndMissingRequired`；`ActionPlanParserTest` 新增 `parsesNewDomainToolFromRegistryWithoutParserChanges`、`longTextArgUsesSpecLimitAndStaysOutOfAuditSummary`、`nonPlannerVisibleRegisteredToolCannotBePlannedByModel`；`ActionPlannerTest` 新增 `newPlannerVisibleWriteToolIsSpecDrivenNeedsConfirmAndAppearsInPrompt`、`registeredButNonPlannerVisibleToolIsNotExecutedAndHiddenFromPrompt`；`testDebugUnitTest` 189/189 通过；`assembleRelease` 成功，APK 为 versionCode 27 / versionName 1.10.0，权限清单无新增网络权限。
 
 ### 14.11 视频 AI 分析结果完整展示（v1.9.10）
 

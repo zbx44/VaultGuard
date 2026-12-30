@@ -1,23 +1,31 @@
 package com.vaultguard.app.core.ai.action
 
+import com.vaultguard.app.core.ai.tools.ArgType
+import com.vaultguard.app.core.ai.tools.ToolDomain
+import com.vaultguard.app.core.ai.tools.ToolRegistry
+import com.vaultguard.app.core.ai.tools.ToolSpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActionPlanParserTest {
 
-    private fun success(raw: String): ActionPlan {
-        val result = ActionPlanParser.parse(raw)
+    private fun success(raw: String, registry: ToolRegistry = ToolRegistry.createDefault()): ActionPlan {
+        val result = ActionPlanParser.parse(raw, registry)
         assertTrue("期望解析成功：$result", result is PlanParseResult.Success)
         return (result as PlanParseResult.Success).plan
     }
 
-    private fun failure(raw: String): String {
-        val result = ActionPlanParser.parse(raw)
+    private fun failure(raw: String, registry: ToolRegistry = ToolRegistry.createDefault()): String {
+        val result = ActionPlanParser.parse(raw, registry)
         assertTrue("期望解析失败：$result", result is PlanParseResult.Failure)
         return (result as PlanParseResult.Failure).reason
     }
+
+    private fun registryWith(spec: ToolSpec): ToolRegistry =
+        ToolRegistry(ToolRegistry.createDefault().all() + spec)
 
     @Test
     fun parsesValidSearchMediaPlan() {
@@ -163,5 +171,82 @@ class ActionPlanParserTest {
         assertEquals("search_accounts", plan.tool)
         assertEquals(Intent.SEARCH_ACCOUNTS, plan.intent)
         assertEquals(0.9, plan.confidence, 0.0001)
+    }
+
+    @Test
+    fun parsesNewDomainToolFromRegistryWithoutParserChanges() {
+        val renameFile = ToolSpec(
+            name = "rename_file",
+            description = "重命名文件（写操作，必须用户确认后执行）",
+            domain = ToolDomain.FILE,
+            keywords = listOf("重命名", "文件"),
+            argSchema = mapOf("fileId" to ArgType.STRING, "fileName" to ArgType.STRING),
+            readOnly = false,
+            needConfirm = true,
+            requiredArgs = listOf("fileId")
+        ) { _, _ -> error("测试不执行") }
+        val registry = registryWith(renameFile)
+
+        // 参数名含 file 不再被一律拒绝，合法性由 ToolSpec.argSchema 白名单决定
+        val compact = success("rename_file|fileId=f-1|fileName=年度总结.pdf", registry)
+        assertEquals("rename_file", compact.tool)
+        assertEquals(Intent.ofTool("rename_file"), compact.intent)
+        assertEquals("f-1", compact.args.text("fileId"))
+        assertEquals("年度总结.pdf", compact.args.text("fileName"))
+
+        val json = success(
+            """{"tool":"rename_file","args":{"fileId":"f-1","fileName":"年度总结.pdf"}}""",
+            registry
+        )
+        assertEquals("年度总结.pdf", json.args.text("fileName"))
+
+        // 未登记在 schema 的路径参数仍被拒绝
+        val pathReason = failure("""{"tool":"rename_file","args":{"fileId":"f-1","path":"/data/data/vault"}}""", registry)
+        assertTrue(pathReason.contains("不允许的参数"))
+        // 缺少必填参数
+        assertTrue(failure("rename_file|fileName=a.pdf", registry).isNotBlank())
+        // 默认注册表没有该工具
+        assertTrue(failure("rename_file|fileId=f-1").contains("没有找到"))
+    }
+
+    @Test
+    fun longTextArgUsesSpecLimitAndStaysOutOfAuditSummary() {
+        val createNote = ToolSpec(
+            name = "create_note",
+            description = "新建一条加密笔记（写操作，必须用户确认后执行）",
+            domain = ToolDomain.NOTE,
+            keywords = listOf("笔记", "记录"),
+            argSchema = mapOf("title" to ArgType.STRING, "content" to ArgType.STRING),
+            readOnly = false,
+            needConfirm = true,
+            argMaxLengths = mapOf("title" to 80, "content" to 5000),
+            allowPathLikeArgs = setOf("content"),
+            requiredArgs = listOf("title")
+        ) { _, _ -> error("测试不执行") }
+        val registry = registryWith(createNote)
+
+        val longContent = "这是一段很长的笔记正文，".repeat(20) + "见 content://demo/notes/1"
+        val plan = success("create_note|title=旅行计划|content=$longContent", registry)
+        assertEquals("旅行计划", plan.args.text("title"))
+        assertEquals(longContent, plan.args.text("content"))
+
+        // 正文不进审计摘要（即使未在 ToolSpec 单独配置，content 也属于默认敏感名）
+        val summary = plan.args.summary(createNote.auditExcludedArgs)
+        assertTrue(summary.contains("title=旅行计划"))
+        assertFalse(summary.contains("这是一段很长的笔记正文"))
+
+        // 超过 spec 上限被拒绝；普通工具默认 60 字上限仍生效
+        assertTrue(failure("create_note|title=旅行计划|content=${"字".repeat(5001)}", registry).isNotBlank())
+        assertTrue(failure("search_accounts|query=${"长".repeat(61)}").isNotBlank())
+        // 未在 allowPathLikeArgs 登记的文本仍拒绝本机路径（title 未登记，content 已登记）
+        assertTrue(failure("""{"tool":"create_note","args":{"title":"/storage/emulated/0/a","content":"正文"}}""", registry).contains("路径"))
+    }
+
+    @Test
+    fun nonPlannerVisibleRegisteredToolCannotBePlannedByModel() {
+        val registry = ToolRegistry.createDefault()
+        assertTrue(failure("trash_media|mediaIds=m-1", registry).isNotBlank())
+        assertTrue(failure("""{"tool":"trash_media","args":{"mediaIds":["m-1"]}}""", registry).contains("未知工具"))
+        assertFalse(ActionPlanParser.allowedTools(registry).containsKey("trash_media"))
     }
 }

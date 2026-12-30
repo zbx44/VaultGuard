@@ -1,16 +1,49 @@
 package com.vaultguard.app.core.ai.action
 
-/** AI 原生交互支持的用户意图；未知/不支持的意图归为 [UNKNOWN]，由 UI 追问或引导人工入口 */
-enum class Intent {
-    SEARCH_ACCOUNTS,
-    SEARCH_MEDIA,
-    UPDATE_TAGS,
-    UNKNOWN
+import java.util.Locale
+
+/**
+ * AI 原生交互支持的意图。
+ * 从 v1.10.0 起不再是写死的枚举：意图名就是工具名（[ofTool]），
+ * 新增工具只需在 ToolRegistry 注册 ToolSpec，无需改动这里；无法识别/放弃时归为 [UNKNOWN]。
+ */
+@JvmInline
+value class Intent private constructor(val name: String) {
+    companion object {
+        val SEARCH_ACCOUNTS = Intent("search_accounts")
+        val SEARCH_MEDIA = Intent("search_media")
+        val UPDATE_TAGS = Intent("update_tags")
+        val UNKNOWN = Intent("unknown")
+
+        private val UNKNOWN_WORDS = setOf("unknown", "unsupported", "none", "")
+        private val NAME_PATTERN = Regex("[a-z][a-z0-9_]{0,40}")
+
+        fun ofTool(tool: String): Intent = Intent(tool)
+
+        /** 解析模型输出的 intent 字段；兼容连字符写法与 unknown 别名，不合法返回 null */
+        fun parse(raw: String): Intent? {
+            val normalized = raw.trim().lowercase(Locale.ROOT).replace('-', '_')
+            if (normalized in UNKNOWN_WORDS) return UNKNOWN
+            if (!NAME_PATTERN.matches(normalized)) return null
+            return Intent(normalized)
+        }
+    }
+
+    override fun toString(): String = name
+}
+
+/** 工具参数值：供 ToolSpec 泛化解析/校验与审计摘要使用 */
+sealed interface ArgValue {
+    data class Text(val value: String) : ArgValue
+    data class Number(val value: Int) : ArgValue
+    data class Items(val value: List<String>) : ArgValue
 }
 
 /**
  * 工具参数白名单模型（不含任何路径、密钥、密码字段）。
- * 所有字段都由 ActionPlanParser 逐项校验类型与取值，ToolRegistry 再做业务范围校验。
+ * 所有字段都由 ActionPlanParser 按 ToolSpec.argSchema 逐项校验类型与取值，ToolRegistry 再做业务范围校验。
+ * 新资产域（笔记/文件/RAG 等）的参数可继续加具名字段，也可通过 [extra] 以
+ * `args.withValue("noteId", ArgValue.Text(...))` 方式扩展，无需改动解析器。
  */
 data class ActionArgs(
     // search_accounts
@@ -40,25 +73,118 @@ data class ActionArgs(
     val cardHolder: String? = null,
     val realName: String? = null,
     val idNumber: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    /** 新工具/参数域的可扩展参数：键必须在对应 ToolSpec.argSchema 中登记 */
+    val extra: Map<String, ArgValue> = emptyMap()
 ) {
-    /** 审计用参数摘要：只包含白名单字段，绝不包含密码等敏感值 */
-    fun summary(): String {
-        val parts = buildList {
-            query?.takeIf { it.isNotBlank() }?.let { add("query=${clip(it)}") }
-            tag?.takeIf { it.isNotBlank() }?.let { add("tag=${clip(it)}") }
-            mediaType?.takeIf { it.isNotBlank() }?.let { add("mediaType=${clip(it)}") }
-            timeRange?.takeIf { it.isNotBlank() }?.let { add("timeRange=${clip(it)}") }
-            albumId?.takeIf { it.isNotBlank() }?.let { add("albumId=${clip(it)}") }
-            album?.takeIf { it.isNotBlank() }?.let { add("album=${clip(it)}") }
-            tags?.takeIf { it.isNotEmpty() }?.let { add("tags=${clipList(it)}") }
-            mediaIds?.takeIf { it.isNotEmpty() }?.let { add("mediaIds=${clipList(it)}") }
-            add?.takeIf { it.isNotEmpty() }?.let { add("add=${clipList(it)}") }
-            remove?.takeIf { it.isNotEmpty() }?.let { add("remove=${clipList(it)}") }
-            limit?.let { add("limit=$it") }
-            itemType?.takeIf { it.isNotBlank() }?.let { add("itemType=${clip(it)}") }
-            // 账号新增只记录类型与标题；账号/密码/卡号/证件号/备注等值一律不进入摘要
-            title?.takeIf { it.isNotBlank() }?.let { add("title=${clip(it)}") }
+    /** 读取任意参数值（具名字段优先，未设置时回退到 extra 中的同名参数） */
+    fun value(name: String): ArgValue? {
+        val named: ArgValue? = when (name) {
+            "query" -> query?.let(ArgValue::Text)
+            "tag" -> tag?.let(ArgValue::Text)
+            "limit" -> limit?.let(ArgValue::Number)
+            "mediaType" -> mediaType?.let(ArgValue::Text)
+            "timeRange" -> timeRange?.let(ArgValue::Text)
+            "albumId" -> albumId?.let(ArgValue::Text)
+            "tags" -> tags?.let(ArgValue::Items)
+            "mediaIds" -> mediaIds?.let(ArgValue::Items)
+            "add" -> add?.let(ArgValue::Items)
+            "remove" -> remove?.let(ArgValue::Items)
+            "album" -> album?.let(ArgValue::Text)
+            "itemType" -> itemType?.let(ArgValue::Text)
+            "title" -> title?.let(ArgValue::Text)
+            "username" -> username?.let(ArgValue::Text)
+            "password" -> password?.let(ArgValue::Text)
+            "url" -> url?.let(ArgValue::Text)
+            "bankName" -> bankName?.let(ArgValue::Text)
+            "branchName" -> branchName?.let(ArgValue::Text)
+            "cardNumber" -> cardNumber?.let(ArgValue::Text)
+            "cardHolder" -> cardHolder?.let(ArgValue::Text)
+            "realName" -> realName?.let(ArgValue::Text)
+            "idNumber" -> idNumber?.let(ArgValue::Text)
+            "note" -> note?.let(ArgValue::Text)
+            else -> null
+        }
+        return named ?: extra[name]
+    }
+
+    fun text(name: String): String? = (value(name) as? ArgValue.Text)?.value
+
+    fun number(name: String): Int? = (value(name) as? ArgValue.Number)?.value
+
+    fun items(name: String): List<String>? = (value(name) as? ArgValue.Items)?.value
+
+    /** 设置具名字段或 extra 参数；传 null 表示清除该参数 */
+    fun withValue(name: String, value: ArgValue?): ActionArgs = when (name) {
+        "query" -> copy(query = (value as? ArgValue.Text)?.value)
+        "tag" -> copy(tag = (value as? ArgValue.Text)?.value)
+        "limit" -> copy(limit = (value as? ArgValue.Number)?.value)
+        "mediaType" -> copy(mediaType = (value as? ArgValue.Text)?.value)
+        "timeRange" -> copy(timeRange = (value as? ArgValue.Text)?.value)
+        "albumId" -> copy(albumId = (value as? ArgValue.Text)?.value)
+        "tags" -> copy(tags = (value as? ArgValue.Items)?.value)
+        "mediaIds" -> copy(mediaIds = (value as? ArgValue.Items)?.value)
+        "add" -> copy(add = (value as? ArgValue.Items)?.value)
+        "remove" -> copy(remove = (value as? ArgValue.Items)?.value)
+        "album" -> copy(album = (value as? ArgValue.Text)?.value)
+        "itemType" -> copy(itemType = (value as? ArgValue.Text)?.value)
+        "title" -> copy(title = (value as? ArgValue.Text)?.value)
+        "username" -> copy(username = (value as? ArgValue.Text)?.value)
+        "password" -> copy(password = (value as? ArgValue.Text)?.value)
+        "url" -> copy(url = (value as? ArgValue.Text)?.value)
+        "bankName" -> copy(bankName = (value as? ArgValue.Text)?.value)
+        "branchName" -> copy(branchName = (value as? ArgValue.Text)?.value)
+        "cardNumber" -> copy(cardNumber = (value as? ArgValue.Text)?.value)
+        "cardHolder" -> copy(cardHolder = (value as? ArgValue.Text)?.value)
+        "realName" -> copy(realName = (value as? ArgValue.Text)?.value)
+        "idNumber" -> copy(idNumber = (value as? ArgValue.Text)?.value)
+        "note" -> copy(note = (value as? ArgValue.Text)?.value)
+        else -> if (value == null) copy(extra = extra - name) else copy(extra = extra + (name to value))
+    }
+
+    /** 当前已携带的全部参数名（按白名单用于校验） */
+    fun fieldNames(): Set<String> = buildSet {
+        if (query != null) add("query")
+        if (tag != null) add("tag")
+        if (limit != null) add("limit")
+        if (mediaType != null) add("mediaType")
+        if (timeRange != null) add("timeRange")
+        if (albumId != null) add("albumId")
+        if (tags != null) add("tags")
+        if (mediaIds != null) add("mediaIds")
+        if (add != null) add("add")
+        if (remove != null) add("remove")
+        if (album != null) add("album")
+        if (itemType != null) add("itemType")
+        if (title != null) add("title")
+        if (username != null) add("username")
+        if (password != null) add("password")
+        if (url != null) add("url")
+        if (bankName != null) add("bankName")
+        if (branchName != null) add("branchName")
+        if (cardNumber != null) add("cardNumber")
+        if (cardHolder != null) add("cardHolder")
+        if (realName != null) add("realName")
+        if (idNumber != null) add("idNumber")
+        if (note != null) add("note")
+        addAll(extra.keys)
+    }
+
+    /**
+     * 审计用参数摘要：只包含白名单字段，绝不包含密码等敏感值；
+     * 工具可通过 ToolSpec.auditExcludedArgs 追加不落审计的参数名（如笔记正文）。
+     */
+    fun summary(excluded: Set<String> = emptySet()): String {
+        val skip = SENSITIVE_SUMMARY_ARGS + excluded
+        val known = SUMMARY_ORDER.filter { it in fieldNames() && it !in skip }
+        val extras = extra.keys.filter { it !in SUMMARY_ORDER && it !in skip }.sorted()
+        val parts = (known + extras).mapNotNull { name ->
+            when (val v = value(name)) {
+                is ArgValue.Text -> "$name=${clip(v.value)}"
+                is ArgValue.Number -> "$name=${v.value}"
+                is ArgValue.Items -> "$name=${clipList(v.value)}"
+                null -> null
+            }
         }
         return parts.joinToString(", ").ifBlank { "-" }
     }
@@ -68,6 +194,19 @@ data class ActionArgs(
     private fun clipList(list: List<String>): String {
         val shown = list.take(4).joinToString("|") { clip(it) }
         return if (list.size > 4) "[$shown+${list.size - 4}]" else "[$shown]"
+    }
+
+    companion object {
+        /** 永远不进入审计摘要的参数名（敏感值、正文） */
+        val SENSITIVE_SUMMARY_ARGS: Set<String> = setOf(
+            "username", "password", "url", "bankName", "branchName", "cardNumber",
+            "cardHolder", "realName", "idNumber", "note", "content", "text", "body"
+        )
+
+        private val SUMMARY_ORDER = listOf(
+            "query", "tag", "mediaType", "timeRange", "albumId", "album",
+            "tags", "mediaIds", "add", "remove", "limit", "itemType", "title"
+        )
     }
 }
 

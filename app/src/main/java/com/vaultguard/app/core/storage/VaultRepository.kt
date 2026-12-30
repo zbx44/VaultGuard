@@ -118,6 +118,8 @@ class VaultRepository(
     private val thumbMutex = Mutex()
     /** 已确认无法提取首帧的视频 ID，避免每次刷新列表都反复尝试 */
     private val thumbBackfillFailed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** 各资产域内存缓存的统一清理入口（锁定 / 导入备份时一次性清理，见 init 块登记） */
+    val domainMemory = DomainMemory()
 
     val isInitialized: Boolean get() = store.exists()
     val isUnlocked: Boolean get() = session?.isLocked == false
@@ -1256,6 +1258,8 @@ class VaultRepository(
 
             session?.lock()
             session = null
+            // 导入前统一清空所有域的内存缓存（缓存文件、媒体索引、视频片段索引等）
+            domainMemory.clearAll()
             // 旧版本的指纹包装字段会被序列化器忽略，导入时不再保留
             val clean = imported.copy(
                 mediaArchives = null,
@@ -1264,15 +1268,12 @@ class VaultRepository(
                 updatedAt = System.currentTimeMillis()
             )
             cachedFile = clean
-            indexCache = null
             store.write(clean)
             mediaStore.purgeAll()
-            thumbBackfillFailed.clear()
             runCatching { auditFile.delete() }
             runCatching { chatFile.delete() }
             runCatching { aiProfileFile.delete() }
             // 导入备份后旧视频索引不再对应新媒体，统一清理（可按需重建）
-            videoIndexCache.clear()
             runCatching { File(store.rootDir, "index").deleteRecursively() }
             when (content) {
                 is BackupContent.LegacyJson -> {
@@ -1296,6 +1297,18 @@ class VaultRepository(
         }
     }
 
+    init {
+        // 新增资产域（笔记索引、RAG 向量等）时必须在这里登记内存清理动作
+        domainMemory.register("vault") {
+            cachedFile = null
+            indexCache = null
+            thumbBackfillFailed.clear()
+        }
+        domainMemory.register("video-index") {
+            videoIndexCache.clear()
+        }
+    }
+
     private fun requireSession(): VaultSession =
         session?.takeUnless { it.isLocked } ?: error("保险箱已锁定")
 
@@ -1304,11 +1317,8 @@ class VaultRepository(
     fun lock() {
         session?.lock()
         session = null
-        cachedFile = null
-        indexCache = null
-        thumbBackfillFailed.clear()
-        // 锁定时清空内存中的视频片段索引（磁盘密文保留，下次解锁重新解密）
-        videoIndexCache.clear()
+        // 一次性清空所有域的内存缓存（磁盘密文保留，下次解锁重新解密）
+        domainMemory.clearAll()
     }
 
     companion object {

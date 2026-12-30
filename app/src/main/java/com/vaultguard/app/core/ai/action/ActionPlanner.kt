@@ -1,6 +1,7 @@
 package com.vaultguard.app.core.ai.action
 
 import com.vaultguard.app.core.ai.AiBudget
+import com.vaultguard.app.core.ai.tools.ToolRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -18,11 +19,15 @@ fun interface ActionLlm {
  * 4. 其余请求让本地模型按预算内的 few-shot 提示词输出一行指令，严格解析；
  * 5. 解析失败或超时时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
  * 6. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
+ *
+ * v1.10 起工具集合、参数白名单与是否需要确认全部从 [registry] 的 ToolSpec 派生，
+ * 新增工具只需注册 spec，规划器本身不再写死任何工具名。
  */
 class ActionPlanner(
     private val llm: ActionLlm,
     private val minConfidence: Double = DEFAULT_MIN_CONFIDENCE,
-    private val budgetProvider: () -> AiBudget = { AiBudget.DEFAULT }
+    private val budgetProvider: () -> AiBudget = { AiBudget.DEFAULT },
+    private val registry: ToolRegistry = ToolRegistry.createDefault()
 ) {
     suspend fun plan(userText: String): ActionDecision {
         val budget = budgetProvider()
@@ -40,11 +45,11 @@ class ActionPlanner(
         val maxTokens = budget.maxTokens.coerceAtLeast(1)
         val retries = budget.retries.coerceAtLeast(0)
         val first = callLlm(
-            ActionPrompts.buildUserPrompt(input, budget.fewShotCount),
+            ActionPrompts.buildUserPrompt(input, budget.fewShotCount, registry),
             maxTokens,
             budget.timeoutMs
         ).getOrElse { t -> return unavailableFallback(t) }
-        when (val parsed = ActionPlanParser.parse(first)) {
+        when (val parsed = ActionPlanParser.parse(first, registry)) {
             is PlanParseResult.Success -> return resolveWithRuleFallback(parsed.plan, input)
             is PlanParseResult.Failure -> {
                 if (retries <= 0) {
@@ -54,11 +59,11 @@ class ActionPlanner(
                     )
                 }
                 val second = callLlm(
-                    ActionPrompts.buildRetryPrompt(input, first, parsed.reason, budget.fewShotCount),
+                    ActionPrompts.buildRetryPrompt(input, first, parsed.reason, budget.fewShotCount, registry),
                     maxTokens,
                     budget.timeoutMs
                 ).getOrElse { t -> return unavailableFallback(t) }
-                return when (val retried = ActionPlanParser.parse(second)) {
+                return when (val retried = ActionPlanParser.parse(second, registry)) {
                     is PlanParseResult.Success -> resolveWithRuleFallback(retried.plan, input)
                     is PlanParseResult.Failure -> ActionDecision.Fallback(
                         "没能理解这句话，可以换个说法再试，或点击下方入口手动查找。"
@@ -95,15 +100,20 @@ class ActionPlanner(
         Result.failure(t)
     }
 
-    private fun unavailableFallback(t: Throwable): ActionDecision.Fallback =
+    private fun unavailableFallback(t: Throwable): ActionDecision =
         ActionDecision.Fallback(
             "本地 AI 暂时不可用（${t.message ?: "模型未就绪"}）。可以到「设置 → 本地 AI 性能自检」检测，或直接使用下方入口手动查找。"
         )
 
-    /** 把已解析的计划归为执行 / 追问 */
+    /**
+     * 把已解析的计划归为执行 / 追问：
+     * - 工具必须已注册且在规划阶段可见（未注册/仅执行阶段的工具一律追问，不会被误执行）；
+     * - 是否需要确认完全读取 ToolSpec.needConfirm（写工具默认需要确认，不再按工具名硬编码）。
+     */
     fun decide(plan: ActionPlan): ActionDecision {
         val tool = plan.tool
-        if (plan.intent == Intent.UNKNOWN || tool == null || tool !in ActionPlanParser.ALLOWED_TOOLS) {
+        val spec = tool?.let { registry.spec(it) }
+        if (spec == null || !spec.plannerVisible) {
             return ActionDecision.Clarify(
                 "我还不太确定你想做什么。可以找账号、找照片/视频，或给图片加标签；也可以直接点下方入口。",
                 plan
@@ -115,16 +125,15 @@ class ActionPlanner(
                 plan
             )
         }
-        // 只读工具不需要确认；写工具一律需要确认
-        val readOnly = tool != "update_tags"
-        return ActionDecision.Execute(plan.copy(needConfirm = if (readOnly) false else true))
+        val needConfirm = !spec.readOnly && spec.needConfirm
+        return ActionDecision.Execute(plan.copy(needConfirm = needConfirm))
     }
 
-    private fun clarifyQuestion(plan: ActionPlan): String = when (plan.intent) {
-        Intent.SEARCH_ACCOUNTS -> "你是想查哪方面的账号？可以告诉我网站名、标题或标签。"
-        Intent.SEARCH_MEDIA -> "你是想找照片还是视频？大概是什么内容或时间范围？"
-        Intent.UPDATE_TAGS -> "要给哪些图片/视频加标签？请说得再具体些。"
-        Intent.UNKNOWN -> "我还不太确定你想做什么，可以换个说法再试。"
+    private fun clarifyQuestion(plan: ActionPlan): String = when (plan.intent.name) {
+        Intent.SEARCH_ACCOUNTS.name -> "你是想查哪方面的账号？可以告诉我网站名、标题或标签。"
+        Intent.SEARCH_MEDIA.name -> "你是想找照片还是视频？大概是什么内容或时间范围？"
+        Intent.UPDATE_TAGS.name -> "要给哪些图片/视频加标签？请说得再具体些。"
+        else -> "我还不太确定你想做什么，可以换个说法再试。"
     }
 
     companion object {

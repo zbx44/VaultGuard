@@ -1,6 +1,7 @@
 package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
+import com.vaultguard.app.core.ai.action.ArgValue
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -271,5 +272,106 @@ class ToolExecutorTest {
         assertFalse(allAudit.contains(password))
         assertFalse(allAudit.contains("wx_user"))
         assertTrue(audit.recent(1).first().objectIds.contains(done.createdId!!))
+    }
+
+    /** 仅用于验证 spec 驱动能力的假写工具：非媒体参数（noteId/title/content），无内置专用逻辑 */
+    private fun registryWithArchiveNote(): ToolRegistry {
+        val spec = ToolSpec(
+            name = "archive_note",
+            description = "归档一条笔记（写操作，必须用户确认后执行）",
+            domain = ToolDomain.NOTE,
+            keywords = listOf("归档", "笔记"),
+            argSchema = mapOf(
+                "noteId" to ArgType.STRING,
+                "title" to ArgType.STRING,
+                "content" to ArgType.STRING
+            ),
+            readOnly = false,
+            needConfirm = true,
+            plannerVisible = false,
+            stage = ToolStage.EXECUTE,
+            argMaxLengths = mapOf("title" to 80, "content" to 5000),
+            allowPathLikeArgs = setOf("content"),
+            requiredArgs = listOf("noteId"),
+            auditExcludedArgs = setOf("content"),
+            resolveTargets = { args, _ ->
+                listOf(ToolTarget(args.text("noteId").orEmpty(), args.text("title").orEmpty()))
+            },
+            confirmSummary = { _, targets -> "归档笔记「${targets.first().label}」" },
+            execute = { args, _ ->
+                val noteId = args.text("noteId").orEmpty()
+                ToolExecution(
+                    modelView = "{\"tool\":\"archive_note\",\"noteId\":\"$noteId\"}",
+                    card = ResultCardData.WriteDone("已归档 1 条笔记", listOf(noteId), 1),
+                    text = "已归档"
+                )
+            }
+        )
+        return ToolRegistry(ToolRegistry.createDefault().all() + spec)
+    }
+
+    @Test
+    fun genericWriteToolUsesSpecTargetsSummaryAndAuditExclusions() = runTest {
+        val service = FakeVaultService()
+        val audit = InMemoryAuditLog()
+        val executor = ToolExecutor(
+            registry = registryWithArchiveNote(),
+            service = service,
+            audit = audit,
+            clock = { 5_000L },
+            newId = { "c-note-1" }
+        )
+        val content = "下周三复盘会议记录。".repeat(30) + " 详见 content://demo/notes"
+        val args = ActionArgs(
+            extra = mapOf(
+                "noteId" to ArgValue.Text("n-1"),
+                "title" to ArgValue.Text("会议记录"),
+                "content" to ArgValue.Text(content)
+            )
+        )
+        val out = executor.invoke("archive_note", args, AuditActor.AI)
+        assertTrue(out.ok)
+        val pending = out.pending!!
+        assertEquals(listOf("n-1"), pending.affectedIds)
+        assertEquals(listOf("会议记录"), pending.affectedLabels)
+        assertEquals("归档笔记「会议记录」", pending.summary)
+        assertFalse(pending.summary.contains(content))
+
+        val done = executor.confirm(pending.confirmationId, AuditActor.MANUAL)
+        assertTrue(done.ok)
+        val card = done.uiView as ResultCardData.WriteDone
+        assertEquals(listOf("n-1"), card.affectedIds)
+        assertEquals(1, card.changed)
+        assertEquals("{\"tool\":\"archive_note\",\"noteId\":\"n-1\"}", done.modelView)
+
+        val dump = audit.recent(10).joinToString("\n") { "${it.tool}|${it.action}|${it.argsSummary}|${it.objectIds}|${it.result}" }
+        assertTrue(dump.contains("noteId=n-1"))
+        assertTrue(dump.contains("title=会议记录"))
+        assertFalse("正文不应进入审计摘要", dump.contains("下周三复盘会议记录"))
+        assertTrue(audit.recent(1).first().objectIds.contains("n-1"))
+    }
+
+    @Test
+    fun genericWriteToolRejectsUnregisteredArgsAndMissingRequired() = runTest {
+        val service = FakeVaultService()
+        val audit = InMemoryAuditLog()
+        val executor = ToolExecutor(registryWithArchiveNote(), service, audit)
+
+        val badArg = executor.invoke(
+            "archive_note",
+            ActionArgs(extra = mapOf("noteId" to ArgValue.Text("n-1"), "path" to ArgValue.Text("/data/x"))),
+            AuditActor.AI
+        )
+        assertFalse(badArg.ok)
+        assertTrue(badArg.error!!.contains("不支持参数"))
+
+        val missing = executor.invoke(
+            "archive_note",
+            ActionArgs(extra = mapOf("title" to ArgValue.Text("会议记录"))),
+            AuditActor.AI
+        )
+        assertFalse(missing.ok)
+        assertTrue(missing.error!!.contains("noteId"))
+        assertEquals("工具应只在确认后执行，校验失败不应出现 pending", 0, audit.recent(50).count { it.action == "confirm" })
     }
 }
