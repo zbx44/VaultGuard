@@ -1,13 +1,16 @@
 package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
+import com.vaultguard.app.core.ai.action.ArgValue
 import com.vaultguard.app.core.ai.action.RulePlanner
 import com.vaultguard.app.core.model.ItemType
+import com.vaultguard.app.core.note.NoteFulltext
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.util.Locale
 
 /**
  * 工具注册中心（spec 驱动）：
@@ -54,9 +57,44 @@ class ToolRegistry(specs: List<ToolSpec>) {
         }
     }
 
-    /** 未内置专用规范化器的新工具：按 ToolSpec.requiredArgs 做必填校验（其余约束由 argSchema 与 validateArgs 保证） */
+    /**
+     * 未内置专用规范化器的新工具：按 ToolSpec 做必填与参数约束校验（长度 / 枚举 / 整数范围 / 列表大小），
+     * 保证直接调用 ToolExecutor（不经过 ActionPlanParser）时同样受 spec 约束。
+     */
     private fun normalizeGenericArgs(spec: ToolSpec, args: ActionArgs): ActionArgs {
-        spec.requiredArgs.forEach { name -> require(args.value(name) != null) { "$name 不能为空" } }
+        spec.requiredArgs.forEach { name ->
+            val value = args.value(name)
+            require(value != null) { "$name 不能为空" }
+            when (value) {
+                is ArgValue.Text -> require(value.value.isNotBlank()) { "$name 不能为空" }
+                is ArgValue.Items -> require(value.value.isNotEmpty()) { "$name 不能为空" }
+                is ArgValue.Number -> Unit
+            }
+        }
+        for (name in args.fieldNames()) {
+            when (val value = args.value(name)) {
+                is ArgValue.Text -> {
+                    val max = spec.argMaxLengths[name] ?: DEFAULT_ARG_MAX_LENGTH
+                    require(value.value.length <= max) { "$name 不能超过 $max 字" }
+                    spec.argChoices[name]?.let { choices ->
+                        require(value.value.lowercase(Locale.ROOT) in choices) {
+                            "$name 只能是 ${choices.joinToString(" / ")}"
+                        }
+                    }
+                }
+                is ArgValue.Number -> {
+                    val range = spec.argIntRanges[name] ?: DEFAULT_INT_RANGE
+                    require(value.value in range) { "$name 必须在 ${range.first}..${range.last} 之间" }
+                }
+                is ArgValue.Items -> {
+                    val maxSize = spec.argListMaxSize[name] ?: DEFAULT_LIST_MAX_SIZE
+                    require(value.value.size <= maxSize) { "$name 最多 $maxSize 项" }
+                    val itemMax = spec.argListItemMax[name] ?: DEFAULT_LIST_ITEM_MAX
+                    require(value.value.all { it.length <= itemMax }) { "$name 中的值不能超过 $itemMax 字" }
+                }
+                null -> Unit
+            }
+        }
         return args
     }
 
@@ -190,6 +228,16 @@ class ToolRegistry(specs: List<ToolSpec>) {
         const val TOOL_ADD_TO_ALBUM = "add_to_album"
         const val TOOL_TRASH_MEDIA = "trash_media"
         const val TOOL_CREATE_ACCOUNT = "create_account"
+        const val TOOL_SEARCH_NOTES = "search_notes"
+        const val TOOL_CREATE_NOTE = "create_note"
+        const val TOOL_UPDATE_NOTE = "update_note"
+        const val TOOL_DELETE_NOTE = "delete_note"
+
+        /** 通用参数校验默认值（与 ActionPlanParser 保持一致） */
+        private const val DEFAULT_ARG_MAX_LENGTH = 60
+        private const val DEFAULT_LIST_ITEM_MAX = 64
+        private const val DEFAULT_LIST_MAX_SIZE = 50
+        private val DEFAULT_INT_RANGE = 1..50
 
         private val MEDIA_TYPES = setOf("photo", "video", "any")
         private val TIME_RANGES = setOf("today", "last_week", "last_month", "last_year", "all")
@@ -263,6 +311,108 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     resolveTargets = { args, service -> resolveMediaTargets(args, service) },
                     confirmSummary = { args, targets -> summarizeUpdateTags(args, targets) },
                     execute = { args, service -> executeUpdateTags(args, service) }
+                ),
+                // ---------------- 笔记域（v1.11）：search_notes / create_note / update_note / delete_note ----------------
+                ToolSpec(
+                    name = TOOL_SEARCH_NOTES,
+                    description = "按关键词或标签检索加密笔记（只读；返回标题、命中片段与标签）",
+                    domain = ToolDomain.NOTE,
+                    keywords = listOf("笔记", "记录", "备忘", "note"),
+                    argSchema = mapOf(
+                        "query" to ArgType.STRING,
+                        "tag" to ArgType.STRING,
+                        "limit" to ArgType.INT
+                    ),
+                    readOnly = true,
+                    needConfirm = false,
+                    guide = "- search_notes|query=关键词 ：查笔记，query 是标题或正文里的关键词；不带 query 可列出最近笔记",
+                    argMaxLengths = mapOf("query" to 60, "tag" to 30),
+                    argIntRanges = mapOf("limit" to 1..50),
+                    execute = { args, service -> executeSearchNotes(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_CREATE_NOTE,
+                    description = "新建一条加密笔记（写操作，必须用户确认后执行）",
+                    domain = ToolDomain.NOTE,
+                    keywords = listOf("笔记", "记录", "记一下", "note"),
+                    argSchema = mapOf(
+                        "title" to ArgType.STRING,
+                        "content" to ArgType.STRING,
+                        "tags" to ArgType.STRING_LIST
+                    ),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- create_note|title=标题|content=正文|tags=标签 ：新建笔记；用户说“记一下/帮我记”时用，正文保留用户原话，没有标题可省略",
+                    argMaxLengths = mapOf("title" to 80, "content" to 10000),
+                    argListItemMax = mapOf("tags" to 20),
+                    argListMaxSize = mapOf("tags" to 20),
+                    allowPathLikeArgs = setOf("content"),
+                    validateArgs = { args ->
+                        if (args.title.isNullOrBlank() && args.text("content").isNullOrBlank()) {
+                            "create_note 需要 title 或 content 之一"
+                        } else null
+                    },
+                    auditExcludedArgs = setOf("content"),
+                    resolveTargets = { _, _ -> emptyList() },
+                    confirmSummary = { args, _ -> summarizeCreateNote(args) },
+                    execute = { args, service -> executeCreateNote(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_UPDATE_NOTE,
+                    description = "修改已有笔记的标题、正文或标签（写操作，必须用户确认后执行）",
+                    domain = ToolDomain.NOTE,
+                    keywords = listOf("修改笔记", "改笔记", "更新笔记", "note"),
+                    argSchema = mapOf(
+                        "noteId" to ArgType.STRING,
+                        "title" to ArgType.STRING,
+                        "content" to ArgType.STRING,
+                        "tags" to ArgType.STRING_LIST
+                    ),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- update_note|noteId=ID|content=新正文 （可加 title / tags）：改笔记，noteId 只能用用户原话或笔记卡片里的 ID",
+                    argMaxLengths = mapOf("noteId" to 64, "title" to 80, "content" to 10000),
+                    argListItemMax = mapOf("tags" to 20),
+                    argListMaxSize = mapOf("tags" to 20),
+                    allowPathLikeArgs = setOf("content"),
+                    requiredArgs = listOf("noteId"),
+                    validateArgs = { args ->
+                        when {
+                            args.text("noteId").isNullOrBlank() -> "update_note 缺少 noteId"
+                            args.title != null && args.title.isBlank() -> "title 不能为空"
+                            args.title == null && args.text("content") == null && args.tags == null ->
+                                "update_note 至少需要 title / content / tags 之一"
+                            else -> null
+                        }
+                    },
+                    auditExcludedArgs = setOf("content"),
+                    resolveTargets = { args, service -> resolveNoteTargets(listOfNotNull(args.text("noteId")), service) },
+                    confirmSummary = { args, targets -> summarizeUpdateNote(args, targets) },
+                    execute = { args, service -> executeUpdateNote(args, service) }
+                ),
+                ToolSpec(
+                    name = TOOL_DELETE_NOTE,
+                    description = "把笔记移入回收站（写操作，必须用户确认后执行，可恢复）",
+                    domain = ToolDomain.NOTE,
+                    keywords = listOf("删除笔记", "清理笔记", "note"),
+                    argSchema = mapOf("noteIds" to ArgType.STRING_LIST),
+                    readOnly = false,
+                    needConfirm = true,
+                    reversible = true,
+                    guide = "- delete_note|noteIds=ID1,ID2 ：把用户指定 ID 的笔记移入回收站（可恢复）",
+                    argListItemMax = mapOf("noteIds" to 64),
+                    argListMaxSize = mapOf("noteIds" to 50),
+                    requiredArgs = listOf("noteIds"),
+                    validateArgs = { args ->
+                        if (args.items("noteIds").isNullOrEmpty()) "delete_note 缺少 noteIds" else null
+                    },
+                    resolveTargets = { args, service -> resolveNoteTargets(args.items("noteIds").orEmpty(), service) },
+                    confirmSummary = { _, targets ->
+                        "把 ${targets.size} 条笔记移入回收站（可恢复）：${formatTargets(targets)}"
+                    },
+                    execute = { args, service -> executeDeleteNote(args, service) }
                 ),
                 // 以下两个工具只由结果卡/确认卡触发，不在规划阶段暴露给模型
                 ToolSpec(
@@ -363,6 +513,38 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 append("移除标签「${args.remove.joinToString("、")}」")
             }
             append("：").append(formatTargets(targets))
+        }
+
+        /** 笔记类写操作的目标解析：按 noteId / noteIds 查询标题，查不到时回退为 ID */
+        private suspend fun resolveNoteTargets(ids: List<String>, service: VaultService): List<ToolTarget> {
+            if (ids.isEmpty()) return emptyList()
+            val cards = runCatching { service.noteCards(ids) }.getOrDefault(emptyList())
+            val titleById = cards.associate { it.id to it.title }
+            return ids.map { ToolTarget(it, titleById[it] ?: it) }
+        }
+
+        /** 确认卡文案：新建笔记只显示标题与字数/标签，绝不显示正文 */
+        private fun summarizeCreateNote(args: ActionArgs): String {
+            val content = args.text("content").orEmpty().trim()
+            val title = args.title.orEmpty().ifBlank { NoteFulltext.normalizeTitle("", content) }
+            val details = buildList {
+                if (content.isNotEmpty()) add("约 ${content.length} 字")
+                val tags = args.tags.orEmpty()
+                if (tags.isNotEmpty()) add("标签：${tags.joinToString("、")}")
+            }.joinToString("，")
+            val suffix = if (details.isEmpty()) "" else "（$details）"
+            return "在「笔记」新建笔记「$title」$suffix"
+        }
+
+        /** 确认卡文案：修改笔记只显示标题与将变更的字段，不显示正文内容 */
+        private fun summarizeUpdateNote(args: ActionArgs, targets: List<ToolTarget>): String {
+            val label = targets.firstOrNull()?.label ?: args.text("noteId").orEmpty()
+            val changes = buildList {
+                if (args.title != null) add("标题")
+                args.text("content")?.let { add("正文（约 ${it.trim().length} 字）") }
+                args.tags?.let { add("标签「${it.joinToString("、")}」") }
+            }.joinToString("、").ifEmpty { "内容" }
+            return "修改笔记「$label」的$changes"
         }
 
         /** 确认卡文案：只展示类型、标题与「是否填写」，绝不显示密码/完整卡号/完整证件号 */
@@ -489,6 +671,117 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 } else {
                     "找到 ${items.size} 个匹配的$label，见下方卡片。$hintSuffix"
                 }
+            )
+        }
+
+        private suspend fun executeSearchNotes(args: ActionArgs, service: VaultService): ToolExecution {
+            val query = NoteQuery(
+                query = args.query?.trim()?.takeIf { it.isNotEmpty() },
+                tag = args.tag?.trim()?.takeIf { it.isNotEmpty() },
+                limit = (args.limit ?: 10).coerceIn(1, 50)
+            )
+            val items = service.searchNotes(query)
+            val modelView = buildJsonObject {
+                put("tool", TOOL_SEARCH_NOTES)
+                put("count", items.size)
+                putJsonArray("items") {
+                    items.forEach { note ->
+                        addJsonObject {
+                            put("id", note.id)
+                            put("title", note.title)
+                            if (note.tags.isNotEmpty()) {
+                                putJsonArray("tags") { note.tags.forEach { add(it) } }
+                            }
+                            if (note.snippet.isNotBlank()) put("snippet", note.snippet.take(80))
+                            put("charCount", note.charCount)
+                            put("updatedAt", note.updatedAt)
+                        }
+                    }
+                }
+            }.toString()
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.Notes(items, query),
+                text = if (items.isEmpty()) {
+                    "没有找到匹配的笔记。可以换个关键词，或到「笔记」手动查看。"
+                } else {
+                    "找到 ${items.size} 条相关笔记，见下方卡片。"
+                }
+            )
+        }
+
+        private suspend fun executeCreateNote(args: ActionArgs, service: VaultService): ToolExecution {
+            val card = service.createNote(
+                NewNoteRequest(
+                    title = args.title.orEmpty().trim(),
+                    content = args.text("content").orEmpty(),
+                    tags = args.tags.orEmpty()
+                )
+            )
+            val summary = "已保存到「笔记」：${card.title}（已加密）"
+            // 模型视图只回传 ID / 标题 / 字数，不回传正文原文
+            val modelView = buildJsonObject {
+                put("tool", TOOL_CREATE_NOTE)
+                put("createdId", card.id)
+                put("title", card.title)
+                put("charCount", card.content.length)
+                put("note", "笔记正文已加密保存，不在模型视图中回传")
+            }.toString()
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.WriteDone(summary, listOf(card.id), 1),
+                text = summary,
+                createdId = card.id
+            )
+        }
+
+        private suspend fun executeUpdateNote(args: ActionArgs, service: VaultService): ToolExecution {
+            val id = args.text("noteId").orEmpty()
+            val updated = service.updateNote(
+                NotePatch(id = id, title = args.title, content = args.text("content"), tags = args.tags)
+            )
+            val modelView = buildJsonObject {
+                put("tool", TOOL_UPDATE_NOTE)
+                put("noteId", id)
+                put("updated", if (updated != null) 1 else 0)
+                if (updated != null) {
+                    put("title", updated.title)
+                    put("charCount", updated.content.length)
+                }
+            }.toString()
+            if (updated == null) {
+                val message = "没有找到要修改的笔记（可能已删除或移入回收站）"
+                return ToolExecution(
+                    modelView = modelView,
+                    card = ResultCardData.WriteDone(message, emptyList(), 0),
+                    text = message
+                )
+            }
+            val summary = "已修改笔记「${updated.title}」（已加密）"
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.WriteDone(summary, listOf(updated.id), 1),
+                text = summary
+            )
+        }
+
+        private suspend fun executeDeleteNote(args: ActionArgs, service: VaultService): ToolExecution {
+            val ids = args.items("noteIds").orEmpty()
+            val result = service.trashNotes(ids)
+            val summary = "已把 ${result.changed} 条笔记移入回收站（可恢复）"
+            val text = if (result.missingIds.isEmpty()) {
+                summary
+            } else {
+                "$summary（${result.missingIds.size} 条未找到或已删除）"
+            }
+            return ToolExecution(
+                modelView = buildJsonObject {
+                    put("tool", TOOL_DELETE_NOTE)
+                    put("trashed", result.changed)
+                    putJsonArray("missingIds") { result.missingIds.forEach { add(it) } }
+                }.toString(),
+                card = ResultCardData.WriteDone(summary, ids, result.changed),
+                text = text
             )
         }
 

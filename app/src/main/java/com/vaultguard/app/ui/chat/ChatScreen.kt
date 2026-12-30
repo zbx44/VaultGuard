@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Label
@@ -85,6 +86,7 @@ import java.util.UUID
 import com.vaultguard.app.core.ai.chat.ChatTurnKind
 import com.vaultguard.app.core.ai.tools.AccountCard
 import com.vaultguard.app.core.ai.tools.MediaSummary
+import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.tools.PendingAction
 import com.vaultguard.app.core.ai.tools.ResultCardData
 import com.vaultguard.app.core.ai.video.VideoIndexStatus
@@ -96,6 +98,7 @@ import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
 import com.vaultguard.app.ui.common.PillBadge
 import com.vaultguard.app.ui.media.formatBytes
 import com.vaultguard.app.ui.media.formatDuration
+import com.vaultguard.app.ui.notes.formatNoteTime
 
 /**
  * 聊天首屏：消息流 + 输入框 + 快捷指令 + 结果卡片（账号/媒体/确认/任务状态）。
@@ -119,6 +122,8 @@ fun ChatScreen(
     onOpenItem: (String) -> Unit,
     onOpenMedia: (MediaSummary, Long) -> Unit,
     onOpenItems: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onOpenNote: (String) -> Unit,
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenTrash: () -> Unit,
@@ -254,7 +259,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "我可以在不联网的前提下帮你找账号、找照片/视频，也能识别照片并保存为个人信息条目。" +
+                                text = "我可以在不联网的前提下帮你找账号、找笔记、找照片/视频，也能记笔记、识别照片并保存为个人信息条目。" +
                                     "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -276,6 +281,8 @@ fun ChatScreen(
                     onOpenMediaGallery = onOpenMediaGallery,
                     onOpenVideos = onOpenVideos,
                     onOpenItems = onOpenItems,
+                    onOpenNotes = onOpenNotes,
+                    onOpenNote = onOpenNote,
                     onOpenTrash = onOpenTrash,
                     onPickAlbum = { ids -> albumInput = ""; albumTarget = ids },
                     onPickTag = { ids -> tagInput = ""; tagTarget = ids },
@@ -298,6 +305,7 @@ fun ChatScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
+            EntryChip("笔记", Icons.Rounded.Description, onOpenNotes)
             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
@@ -476,6 +484,8 @@ private fun MessageItem(
     onOpenMediaGallery: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenItems: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onOpenNote: (String) -> Unit,
     onOpenTrash: () -> Unit,
     onPickAlbum: (List<String>) -> Unit,
     onPickTag: (List<String>) -> Unit,
@@ -556,6 +566,7 @@ private fun MessageItem(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             EntryChip("个人信息", Icons.Rounded.AccountCircle, onOpenItems)
+                            EntryChip("笔记", Icons.Rounded.Description, onOpenNotes)
                             EntryChip("加密相册", Icons.Rounded.Image, onOpenMediaGallery)
                             EntryChip("加密视频", Icons.Rounded.Movie, onOpenVideos)
                             EntryChip("回收站", Icons.Rounded.Delete, onOpenTrash)
@@ -568,6 +579,7 @@ private fun MessageItem(
         message.cards.forEach { card ->
             when (card) {
                 is ResultCardData.Accounts -> AccountsCard(card.accounts, onCopy, onOpenItem)
+                is ResultCardData.Notes -> NotesCard(card.notes, onOpenNote)
                 is ResultCardData.Media -> MediaCard(
                     items = card.items,
                     loadPhoto = loadPhoto,
@@ -678,6 +690,78 @@ private fun AccountsCard(
                         )
                         TextButton(onClick = { onOpenItem(card.id) }) { Text("打开条目") }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesCard(
+    notes: List<NoteSummary>,
+    onOpenNote: (String) -> Unit
+) {
+    if (notes.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        notes.forEach { note ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable { onOpenNote(note.id) },
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(
+                            icon = Icons.Rounded.Description,
+                            size = 34.dp,
+                            iconSize = 18.dp,
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = note.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "更新于 ${formatNoteTime(note.updatedAt)} · ${note.charCount} 字",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        PillBadge(text = "笔记")
+                    }
+                    if (note.snippet.isNotBlank()) {
+                        Text(
+                            text = note.snippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (note.tags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            note.tags.forEach { tag -> PillBadge(text = "#$tag") }
+                        }
+                    }
+                    Text(
+                        text = "点击查看 / 编辑这条笔记",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }

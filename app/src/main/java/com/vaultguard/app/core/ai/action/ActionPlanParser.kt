@@ -175,7 +175,8 @@ object ActionPlanParser {
         }
         text = text.replace('｜', '|').trim().trim('`', '"', '“', '”', '\'')
         text = text.trimEnd('。', '；', ';', '.')
-        if (text.isEmpty() || text.contains('{') || text.contains('}')) return null
+        // 只跳过 JSON 行；一行式指令的正文参数可能包含 { }（如笔记正文），不能因为包含花括号就拒绝
+        if (text.isEmpty() || text.first() == '{' || text.first() == '}') return null
         val parts = text.split('|').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return null
 

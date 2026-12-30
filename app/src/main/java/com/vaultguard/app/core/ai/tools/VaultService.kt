@@ -98,6 +98,56 @@ data class NewAccountRequest(
     val note: String = ""
 )
 
+// ---------------- 笔记域（v1.11） ----------------
+
+/** 笔记检索条件；query / tag 为空表示不过滤 */
+data class NoteQuery(
+    val query: String? = null,
+    val tag: String? = null,
+    val limit: Int = 10
+)
+
+/** 笔记摘要（给 AI 模型视图与结果卡片；只含命中片段，不暴露完整正文） */
+data class NoteSummary(
+    val id: String,
+    val title: String,
+    val snippet: String = "",
+    val tags: List<String> = emptyList(),
+    val updatedAt: Long = 0L,
+    val charCount: Int = 0
+)
+
+/** 笔记详情（UI 与修改前查询使用；不含任何存储路径） */
+data class NoteCard(
+    val id: String,
+    val title: String,
+    val content: String,
+    val tags: List<String> = emptyList(),
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/** 新建笔记请求（标题为空时由正文首行推导） */
+data class NewNoteRequest(
+    val title: String = "",
+    val content: String = "",
+    val tags: List<String> = emptyList()
+)
+
+/** 修改笔记请求；为 null 的字段保持不变 */
+data class NotePatch(
+    val id: String,
+    val title: String? = null,
+    val content: String? = null,
+    val tags: List<String>? = null
+)
+
+/** 笔记批量写操作结果：changed 为实际受影响数量，missingIds 为找不到或不允许操作的 ID */
+data class NoteUpdate(
+    val changed: Int,
+    val missingIds: List<String> = emptyList()
+)
+
 /**
  * 领域门面：UI 与 AI 工具共用，AI 工具只能通过本接口读写保险箱，
  * 不接触文件路径、密钥、加密参数。
@@ -125,4 +175,21 @@ interface VaultService {
      * 默认实现返回空串。
      */
     suspend fun videoIndexHint(): String = ""
+
+    // ---------------- 笔记域（v1.11；默认实现便于测试用 fake 只覆盖所需方法） ----------------
+
+    /** 笔记检索（只读；返回命中片段与来源笔记 ID） */
+    suspend fun searchNotes(query: NoteQuery): List<NoteSummary> = emptyList()
+
+    /** 按 ID 取笔记详情（确认卡目标解析 / 修改前查询） */
+    suspend fun noteCards(ids: List<String>): List<NoteCard> = emptyList()
+
+    /** 新建笔记（写操作，必须先经确认卡确认） */
+    suspend fun createNote(request: NewNoteRequest): NoteCard = error("当前版本不支持笔记")
+
+    /** 修改笔记（写操作，必须先经确认卡确认）；找不到或已移入回收站返回 null */
+    suspend fun updateNote(patch: NotePatch): NoteCard? = null
+
+    /** 把笔记移入回收站（写操作，必须先经确认卡确认，可恢复） */
+    suspend fun trashNotes(ids: List<String>): NoteUpdate = NoteUpdate(changed = 0, missingIds = ids)
 }

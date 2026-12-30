@@ -24,6 +24,8 @@ sealed interface ResultCardData {
     data class Accounts(val accounts: List<AccountCard>) : ResultCardData
     data class Media(val items: List<MediaSummary>, val query: MediaQuery) : ResultCardData
     data class WriteDone(val summary: String, val affectedIds: List<String>, val changed: Int) : ResultCardData
+    /** 笔记检索结果卡片（点笔记可跳转详情） */
+    data class Notes(val notes: List<NoteSummary>, val query: NoteQuery) : ResultCardData
 }
 
 /** 待确认的写操作（确认卡数据）；confirm 后一次性消费 */

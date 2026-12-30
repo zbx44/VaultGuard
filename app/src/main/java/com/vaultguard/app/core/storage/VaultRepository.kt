@@ -8,6 +8,7 @@ import com.vaultguard.app.core.ai.chat.ChatHistoryFile
 import com.vaultguard.app.core.ai.chat.StoredChatMessage
 import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.ai.tools.AuditFile
+import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.tools.VideoFrame
 import com.vaultguard.app.core.ai.video.VideoIndexCipher
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
@@ -32,8 +33,14 @@ import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaIndex
 import com.vaultguard.app.core.model.MediaKind
 import com.vaultguard.app.core.model.MediaSource
+import com.vaultguard.app.core.model.Note
+import com.vaultguard.app.core.model.NoteFulltextIndex
+import com.vaultguard.app.core.model.NoteIndex
+import com.vaultguard.app.core.model.NoteMeta
 import com.vaultguard.app.core.model.SealedMediaArchive
 import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.note.NoteCipher
+import com.vaultguard.app.core.note.NoteFulltext
 import com.vaultguard.app.core.uc.Aes128Key
 import com.vaultguard.app.core.uc.HlsPlaylistParser
 import com.vaultguard.app.core.uc.SafDocuments
@@ -387,15 +394,21 @@ class VaultRepository(
         return changed
     }
 
-    /** 清空回收站：先落盘索引，再删除对应密文与缩略图 */
+    /** 清空回收站（媒体与笔记）：先落盘索引，再删除对应密文与缩略图 / 视频索引 */
     suspend fun emptyTrash(): Int {
-        val entries = readMediaIndex(currentFile(), requireSession().masterKey).entries
+        val active = requireSession()
+        val vmk = active.masterKey
+        val entries = readMediaIndex(currentFile(), vmk).entries
         val targets = entries.filter { it.isTrashed && !it.isNoteImage }
-        if (targets.isEmpty()) return 0
-        saveMediaIndex(entries.filterNot { it.isTrashed && !it.isNoteImage })
-        targets.forEach { mediaStore.delete(it.id) }
-        targets.filter { it.isVideo }.forEach { deleteVideoIndexFile(it.id) }
-        return targets.size
+        if (targets.isNotEmpty()) {
+            saveMediaIndex(entries.filterNot { it.isTrashed && !it.isNoteImage })
+            targets.forEach { mediaStore.delete(it.id) }
+            targets.filter { it.isVideo }.forEach { deleteVideoIndexFile(it.id) }
+        }
+        val noteTrashIds = runCatching { loadNoteIndex(vmk).notes.filter { it.isTrashed }.map { it.id } }
+            .getOrDefault(emptyList())
+        val removedNotes = purgeTrashedNotes(vmk, noteTrashIds)
+        return targets.size + removedNotes
     }
 
     /** 加密相册里的图片（不含视频，也不含条目图片备注） */
@@ -881,6 +894,365 @@ class VaultRepository(
             }
         }
 
+    // ---------------- 加密笔记（vault/notes/<id>.enc.json + notes-index + index/notes-fulltext.enc.json） ----------------
+    // 笔记是 v1.11 新增的资产域：每条笔记一个独立密文文件（AAD 绑定 noteId），
+    // 元数据索引与全文倒排索引都是可重建的加密缓存；内存缓存通过 DomainMemory 在锁定/导入时统一清空。
+
+    private var noteIndexCache: NoteIndex? = null
+    private val noteCache = ConcurrentHashMap<String, Note>()
+    private var noteFulltextCache: NoteFulltextIndex? = null
+
+    private val notesDir: File get() = File(store.rootDir, "notes")
+    private val notesIndexFile: File get() = File(notesDir, NOTES_INDEX_FILE_NAME)
+    private val noteFulltextFile: File get() = File(store.rootDir, "index/notes-fulltext.enc.json")
+
+    private fun noteFile(id: String): File {
+        val safe = id.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "_" }
+        return File(notesDir, "$safe.enc.json")
+    }
+
+    /** 原子写入文本密文：先写同目录 .tmp、fsync，再替换目标文件 */
+    private fun writeAtomicText(target: File, text: String) {
+        target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
+        }
+    }
+
+    private fun readNoteFile(vmk: ByteArray, id: String): Note? {
+        val file = noteFile(id)
+        if (!file.exists()) return null
+        return runCatching { NoteCipher.openNote(vmk, id, file.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    private fun readNoteIndexFile(vmk: ByteArray): NoteIndex? {
+        val file = notesIndexFile
+        if (!file.exists()) return null
+        return runCatching { NoteCipher.openIndex(vmk, file.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    private fun writeNoteIndexFile(vmk: ByteArray, index: NoteIndex) {
+        writeAtomicText(notesIndexFile, NoteCipher.sealIndex(vmk, index))
+    }
+
+    /** 从 vault/notes/ 下的逐条密文重建元数据索引（索引文件缺失/损坏时自动触发） */
+    private fun rebuildNoteIndex(vmk: ByteArray): NoteIndex {
+        val files = notesDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".enc.json") && it.name != NOTES_INDEX_FILE_NAME }
+            .orEmpty()
+        val metas = files.mapNotNull { file ->
+            val id = file.name.removeSuffix(".enc.json")
+            val note = readNoteFile(vmk, id) ?: return@mapNotNull null
+            note.toMeta()
+        }.sortedByDescending { it.updatedAt }
+        return NoteIndex(metas)
+    }
+
+    private fun loadNoteIndex(vmk: ByteArray): NoteIndex {
+        noteIndexCache?.let { return it }
+        val fromDisk = readNoteIndexFile(vmk)
+        if (fromDisk != null) {
+            noteIndexCache = fromDisk
+            return fromDisk
+        }
+        val rebuilt = rebuildNoteIndex(vmk)
+        noteIndexCache = rebuilt
+        runCatching { writeNoteIndexFile(vmk, rebuilt) }
+        return rebuilt
+    }
+
+    private fun withMeta(index: NoteIndex, meta: NoteMeta): NoteIndex =
+        NoteIndex(
+            (index.notes.filterNot { it.id == meta.id } + meta).sortedByDescending { it.updatedAt }
+        )
+
+    private fun loadNoteFulltext(vmk: ByteArray, index: NoteIndex): NoteFulltextIndex {
+        noteFulltextCache?.let { if (it.version == NoteFulltext.INDEX_VERSION) return it }
+        val fromDisk = runCatching {
+            val file = noteFulltextFile
+            if (!file.exists()) null else NoteCipher.openFulltext(vmk, file.readText(Charsets.UTF_8))
+        }.getOrNull()
+        if (fromDisk != null && fromDisk.version == NoteFulltext.INDEX_VERSION) {
+            noteFulltextCache = fromDisk
+            return fromDisk
+        }
+        val active = index.notes.filterNot { it.isTrashed }.mapNotNull { meta -> readNoteInternal(vmk, meta.id) }
+        val rebuilt = NoteFulltext.build(active)
+        noteFulltextCache = rebuilt
+        runCatching { writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, rebuilt)) }
+        return rebuilt
+    }
+
+    /** 仅由已处于 IO 调度器内的调用方使用（create/update/trash/restore/search/索引重建） */
+    private fun readNoteInternal(vmk: ByteArray, id: String): Note? {
+        noteCache[id]?.let { return it }
+        val loaded = readNoteFile(vmk, id)
+        if (loaded != null) noteCache[id] = loaded
+        return loaded
+    }
+
+    /** 新建一条加密笔记：写正文密文 → 更新元数据索引与全文倒排索引（均立即落盘） */
+    suspend fun createNote(title: String, content: String, tags: List<String>): Note = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val now = System.currentTimeMillis()
+        val cleanContent = NoteFulltext.normalizeContent(content)
+        val note = Note(
+            id = UUID.randomUUID().toString(),
+            title = NoteFulltext.normalizeTitle(title, cleanContent),
+            content = cleanContent,
+            tags = NoteFulltext.sanitizeTags(tags),
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = 0L
+        )
+        writeAtomicText(noteFile(note.id), NoteCipher.sealNote(vmk, note))
+        noteCache[note.id] = note
+        val nextIndex = withMeta(loadNoteIndex(vmk), note.toMeta())
+        writeNoteIndexFile(vmk, nextIndex)
+        noteIndexCache = nextIndex
+        val fulltext = NoteFulltext.upsert(loadNoteFulltext(vmk, nextIndex), note, now)
+        writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+        noteFulltextCache = fulltext
+        note
+    }
+
+    /** 修改笔记（回收站里的笔记不可修改）；返回更新后的笔记，找不到返回 null */
+    suspend fun updateNote(
+        id: String,
+        title: String? = null,
+        content: String? = null,
+        tags: List<String>? = null
+    ): Note? = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val meta = index.notes.firstOrNull { it.id == id } ?: return@withContext null
+        if (meta.isTrashed) return@withContext null
+        val existing = readNoteInternal(vmk, id) ?: return@withContext null
+        if (existing.isTrashed) return@withContext null
+        val now = System.currentTimeMillis()
+        val nextContent = content?.let { NoteFulltext.normalizeContent(it) } ?: existing.content
+        val nextTitle = title?.trim()?.take(NoteFulltext.MAX_TITLE)?.takeIf { it.isNotEmpty() } ?: existing.title
+        val nextTags = tags?.let { NoteFulltext.sanitizeTags(it) } ?: existing.tags
+        val updated = existing.copy(
+            title = nextTitle,
+            content = nextContent,
+            tags = nextTags,
+            updatedAt = now
+        )
+        writeAtomicText(noteFile(id), NoteCipher.sealNote(vmk, updated))
+        noteCache[id] = updated
+        val nextIndex = withMeta(index, updated.toMeta())
+        writeNoteIndexFile(vmk, nextIndex)
+        noteIndexCache = nextIndex
+        val fulltext = NoteFulltext.upsert(loadNoteFulltext(vmk, nextIndex), updated, now)
+        writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+        noteFulltextCache = fulltext
+        updated
+    }
+
+    /** 笔记移入回收站（可恢复）；返回受影响数量 */
+    suspend fun trashNotes(ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
+        var workingIndex = index
+        var fulltext = loadNoteFulltext(vmk, index)
+        var changed = 0
+        for (meta in index.notes) {
+            if (meta.id !in idSet || meta.isTrashed) continue
+            val note = readNoteInternal(vmk, meta.id) ?: continue
+            if (note.isTrashed) continue
+            val trashed = note.copy(deletedAt = now)
+            writeAtomicText(noteFile(note.id), NoteCipher.sealNote(vmk, trashed))
+            noteCache[note.id] = trashed
+            workingIndex = withMeta(workingIndex, trashed.toMeta())
+            fulltext = NoteFulltext.remove(fulltext, note.id, now)
+            changed++
+        }
+        if (changed > 0) {
+            writeNoteIndexFile(vmk, workingIndex)
+            noteIndexCache = workingIndex
+            writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+            noteFulltextCache = fulltext
+        }
+        changed
+    }
+
+    /** 从回收站恢复笔记（重新加入全文索引）；返回受影响数量 */
+    suspend fun restoreNotes(ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
+        var workingIndex = index
+        var fulltext = loadNoteFulltext(vmk, index)
+        var changed = 0
+        for (meta in index.notes) {
+            if (meta.id !in idSet || !meta.isTrashed) continue
+            val note = readNoteInternal(vmk, meta.id) ?: continue
+            if (!note.isTrashed) continue
+            val restored = note.copy(deletedAt = 0L)
+            writeAtomicText(noteFile(note.id), NoteCipher.sealNote(vmk, restored))
+            noteCache[note.id] = restored
+            workingIndex = withMeta(workingIndex, restored.toMeta())
+            fulltext = NoteFulltext.upsert(fulltext, restored, now)
+            changed++
+        }
+        if (changed > 0) {
+            writeNoteIndexFile(vmk, workingIndex)
+            noteIndexCache = workingIndex
+            writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+            noteFulltextCache = fulltext
+        }
+        changed
+    }
+
+    /** 永久删除回收站中的笔记密文并清理索引；返回删除数量 */
+    private suspend fun purgeTrashedNotes(vmk: ByteArray, ids: List<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        val index = loadNoteIndex(vmk)
+        val idSet = ids.toSet()
+        val targets = index.notes.filter { it.id in idSet && it.isTrashed }
+        if (targets.isEmpty()) return@withContext 0
+        var workingIndex = index
+        var fulltext = loadNoteFulltext(vmk, index)
+        for (meta in targets) {
+            runCatching { noteFile(meta.id).delete() }
+            noteCache.remove(meta.id)
+            workingIndex = NoteIndex(workingIndex.notes.filterNot { it.id == meta.id })
+            fulltext = NoteFulltext.remove(fulltext, meta.id)
+        }
+        writeNoteIndexFile(vmk, workingIndex)
+        noteIndexCache = workingIndex
+        writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+        noteFulltextCache = fulltext
+        targets.size
+    }
+
+    /** 当前有效笔记元数据（按更新时间倒序） */
+    suspend fun noteMetas(): List<NoteMeta> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        loadNoteIndex(vmk).notes.filterNot { it.isTrashed }.sortedByDescending { it.updatedAt }
+    }
+
+    /** 回收站里的笔记元数据（按移入时间倒序） */
+    suspend fun noteTrashMetas(): List<NoteMeta> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        loadNoteIndex(vmk).notes.filter { it.isTrashed }.sortedByDescending { it.deletedAt }
+    }
+
+    /** 按 ID 读取有效笔记（保持传入顺序，跳过回收站 / 不存在的） */
+    suspend fun noteByIds(ids: List<String>): List<Note> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val active = index.notes.filterNot { it.isTrashed }.map { it.id }.toSet()
+        ids.mapNotNull { id ->
+            if (id !in active) null else readNoteInternal(vmk, id)?.takeIf { !it.isTrashed }
+        }
+    }
+
+    /** 读取单条笔记（供详情 / 编辑页使用）；不存在或在回收站返回 null */
+    suspend fun readNoteById(id: String): Note? = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val meta = index.notes.firstOrNull { it.id == id } ?: return@withContext null
+        if (meta.isTrashed) return@withContext null
+        readNoteInternal(vmk, id)?.takeIf { !it.isTrashed }
+    }
+
+    /**
+     * 笔记检索（search_notes 工具与后续 RAG 共用）：
+     * - query 为空时按更新时间倒序列出（可配合 tag 过滤）；query 非空时走加密全文倒排索引，
+     *   按命中权重降序、同分按更新时间降序返回；
+     * - 只返回有效笔记；snippet 只截取命中附近的一小段，不把整篇正文交给模型。
+     */
+    suspend fun searchNotes(query: String?, tag: String?, limit: Int): List<NoteSummary> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val index = loadNoteIndex(vmk)
+        val active = index.notes.filterNot { it.isTrashed }
+        if (active.isEmpty()) return@withContext emptyList()
+        val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+        val filtered = if (cleanTag == null) {
+            active
+        } else {
+            active.filter { meta -> meta.tags.any { it.equals(cleanTag, ignoreCase = true) } }
+        }
+        if (filtered.isEmpty()) return@withContext emptyList()
+        val take = limit.coerceIn(1, 50)
+        val cleanQuery = query?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanQuery == null) {
+            return@withContext filtered.sortedByDescending { it.updatedAt }.take(take).mapNotNull { meta ->
+                val note = readNoteInternal(vmk, meta.id) ?: return@mapNotNull null
+                NoteSummary(
+                    id = meta.id,
+                    title = meta.title,
+                    snippet = NoteFulltext.snippet(note.content, null),
+                    tags = meta.tags,
+                    updatedAt = meta.updatedAt,
+                    charCount = meta.charCount
+                )
+            }
+        }
+        val byId = filtered.associateBy { it.id }
+        val hits = NoteFulltext.search(loadNoteFulltext(vmk, index), cleanQuery)
+        hits.asSequence()
+            .filter { it.noteId in byId }
+            .sortedWith(
+                compareByDescending<NoteFulltext.Hit> { it.score }
+                    .thenByDescending { byId[it.noteId]?.updatedAt ?: 0L }
+                    .thenBy { it.noteId }
+            )
+            .take(take)
+            .mapNotNull { hit ->
+                val meta = byId[hit.noteId] ?: return@mapNotNull null
+                val note = readNoteInternal(vmk, meta.id) ?: return@mapNotNull null
+                NoteSummary(
+                    id = meta.id,
+                    title = meta.title,
+                    snippet = NoteFulltext.snippet(note.content, cleanQuery),
+                    tags = meta.tags,
+                    updatedAt = meta.updatedAt,
+                    charCount = meta.charCount
+                )
+            }
+            .toList()
+    }
+
+    /** 备份打包用：只收集有效（非回收站）笔记的密文文件，元数据/全文索引由导入后自动重建 */
+    private fun collectBackupNoteFiles(vmk: ByteArray): List<File> {
+        val index = runCatching { loadNoteIndex(vmk) }.getOrNull() ?: return emptyList()
+        return index.notes.filterNot { it.isTrashed }.map { noteFile(it.id) }.filter { it.exists() }
+    }
+
+    /** 导入备份时把解出的笔记密文放回 vault/notes/（文件名白名单校验防路径穿越） */
+    private suspend fun restoreNoteFile(source: File): Boolean = withContext(Dispatchers.IO) {
+        val name = source.name
+        if (!NOTE_FILE_NAME.matches(name) || !name.endsWith(".enc.json")) return@withContext false
+        val dir = notesDir.apply { mkdirs() }
+        val target = File(dir, name)
+        runCatching {
+            source.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        }.isSuccess
+    }
+
     // ---------------- 审计（VMK 加密的独立文件 vault/audit.enc.json） ----------------
 
     private val auditFile: File get() = File(store.rootDir, "audit.enc.json")
@@ -1208,7 +1580,8 @@ class VaultRepository(
         val vmk = requireSession().masterKey
         val entries = readMediaIndex(file, vmk).entries.filter { !it.isTrashed }
         val mediaBytes = entries.sumOf { it.size }
-        if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT) {
+        val noteFiles = collectBackupNoteFiles(vmk)
+        if (entries.none { it.isVideo } && mediaBytes <= BACKUP_JSON_MEDIA_LIMIT && noteFiles.isEmpty()) {
             val archives = entries.mapNotNull { entry ->
                 mediaStore.read(entry.id)?.let { SealedMediaArchive(entry.id, it.toBase64()) }
             }
@@ -1220,7 +1593,7 @@ class VaultRepository(
                     mediaStore.fileFor(entry.id, ".thumb").takeIf { it.exists() }
                 )
             }
-            BackupPayload(VaultFile.toJson(file.copy(mediaArchives = null)), files, asZip = true)
+            BackupPayload(VaultFile.toJson(file.copy(mediaArchives = null)), files, noteFiles, asZip = true)
         }
     }
 
@@ -1275,6 +1648,8 @@ class VaultRepository(
             runCatching { aiProfileFile.delete() }
             // 导入备份后旧视频索引不再对应新媒体，统一清理（可按需重建）
             runCatching { File(store.rootDir, "index").deleteRecursively() }
+            // 笔记目录（含元数据索引）整体替换：旧笔记密文不能与新主密钥混用
+            runCatching { notesDir.deleteRecursively() }
             when (content) {
                 is BackupContent.LegacyJson -> {
                     for (archive in imported.mediaArchives.orEmpty()) {
@@ -1282,8 +1657,12 @@ class VaultRepository(
                     }
                 }
                 is BackupContent.Archive -> {
-                    tmpDir.listFiles()?.forEach { file ->
+                    // 新格式：media/ 与 notes/ 分别解到子目录；旧格式备份的 media/ 条目同样解到 media/ 子目录
+                    File(tmpDir, ExportImportService.MEDIA_SUBDIR).listFiles()?.forEach { file ->
                         runCatching { mediaStore.restoreFile(file) }
+                    }
+                    File(tmpDir, ExportImportService.NOTES_SUBDIR).listFiles()?.forEach { file ->
+                        runCatching { restoreNoteFile(file) }
                     }
                 }
             }
@@ -1306,6 +1685,11 @@ class VaultRepository(
         }
         domainMemory.register("video-index") {
             videoIndexCache.clear()
+        }
+        domainMemory.register("notes") {
+            noteIndexCache = null
+            noteCache.clear()
+            noteFulltextCache = null
         }
     }
 
@@ -1339,6 +1723,12 @@ class VaultRepository(
 
         /** 聊天记录最多保留的消息条数 */
         const val MAX_CHAT_MESSAGES = 400
+
+        /** 笔记元数据索引文件名（位于 vault/notes/ 下，与逐条笔记密文同目录） */
+        private const val NOTES_INDEX_FILE_NAME = "notes-index.enc.json"
+
+        /** 备份导入时笔记密文的文件名白名单（UUID.enc.json / notes-index.enc.json） */
+        private val NOTE_FILE_NAME = Regex("[A-Za-z0-9._-]{1,96}")
 
         /** m3u8 播放列表最大读取字节 */
         private const val MAX_M3U8_BYTES = 2 * 1024 * 1024

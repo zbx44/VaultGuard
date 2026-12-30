@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.10.0（versionCode 27）
+> 版本基线：v1.11.0（versionCode 28）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -234,6 +234,10 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | `vault/vault.enc.tmp` | 写入临时文件 | 同主文件 |
 | `vault/media/<uuid>.enc` | 图片密文 或 视频 SYV1 密文 | 是（VMK + GCM） |
 | `vault/media/<uuid>.thumb.enc` | 视频缩略图密文 | 是（VMK + GCM） |
+| `vault/notes/<uuid>.enc.json` | 单条笔记密文（`SealedBlob` JSON，`Note` 的标题/正文/标签/回收站时间） | 是（VMK + AAD 绑定 noteId） |
+| `vault/notes/notes-index.enc.json` | 笔记元数据索引（`NoteIndex(metas)`：标题/标签/字数/预览/创建与更新时间/回收站时间） | 是（VMK + `AAD_NOTE_INDEX`） |
+| `vault/index/notes-fulltext.enc.json` | 笔记全文倒排索引（`NoteFulltextIndex`：postings / tokensByNote / version） | 是（VMK + `AAD_NOTE_FULLTEXT`） |
+| `vault/index/video_segments/<videoId>.enc.json` | 视频 AI 片段索引（每 60s 一帧） | 是（VMK + 绑定 videoId 的 AAD） |
 | `cacheDir/exports/vaultguard-<时间>.vault` | 分享导出用的临时备份文件 | 是（整包密文） |
 | `cacheDir/import-<uuid>/` | ZIP 备份解包临时目录，导入结束 `deleteRecursively` | 解包出的仍是密文 |
 | `llm/qwen3.5-0.8b-q4_k_m.gguf` | 本地多模态主模型（Qwen3.5-0.8B Q4_K_M，约 508 MB），用户经 SAF 导入后复制到此，固定文件名 | 否（公开开源模型，不含用户数据；不随 APK 打包、不参与备份） |
@@ -306,7 +310,8 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 - 媒体索引：`readMediaIndex`（内存缓存 `indexCache`）、`saveMediaIndex`（加密写入 `sealedMediaIndex`）。
 - 图片：`addMediaFromUris`（逐张 `readBytes→seal→mediaStore.write`，成功后更新索引；返回 `MediaAddOutcome(added, failed, uris)`）；`readMediaBytes`；`deleteMedia`（删密文+删索引）。
 - 视频：`addVideosFromUris`（逐个 `encryptToFile` 到 `.tmp` 再 rename；空间检查 `剩余空间 < 原大小 + 73B + 32MiB` 则跳过并计入 `insufficientSpace`；失败回滚临时/目标文件；成功后提取缩略图加密写 `.thumb.enc`、写 `MediaEntry(kind=video, duration, width, height)` 并**逐个**落盘索引；区分 `mediaStoreUris` / `otherUris`）；`videoEntries()`；`readMediaThumb`；`newVideoDataSource(id)`；`deleteMedia` 通用。
-- 备份：`buildBackupPayload`（无视频→JSON+图片 base64；有视频→ZIP 文件列表）、`exportToUri`、`createShareFile`、`importFromUri`（校验→验证密码→写主文件→清空并恢复媒体→解锁）。
+- 笔记（v1.11.0）：`createNote(title,content,tags)` / `updateNote(id,title?,content?,tags?)`（回收站内不可改；空标题保留原标题）/ `trashNotes(ids)`（置 `deletedAt` 并从全文索引移除）/ `restoreNotes(ids)`（清 `deletedAt` 并重新 upsert 全文索引）/ `purgeTrashedNotes(vmk,ids)`（永久删除密文与索引，仅由 `emptyTrash()` 调用）；查询 `noteMetas()`、`noteTrashMetas()`、`noteByIds(ids)`、`readNoteById(id)`、`searchNotes(query?,tag?,limit)`（返回 `NoteSummary`，只含标题/标签/摘要片段/字数/更新时间）。每步写盘顺序：笔记密文 → 元数据索引 → 全文索引，全部 `.tmp` + fsync + rename；内存缓存 `noteIndexCache / noteCache / noteFulltextCache` 在 `DomainMemory` 登记 `"notes"`。
+- 备份：`buildBackupPayload`（无视频且无笔记→JSON+图片 base64；有视频或笔记→ZIP：`vault.json` + `media/` 原始加密媒体文件 + `notes/` 有效笔记密文）、`exportToUri`、`createShareFile`、`importFromUri`（校验→验证密码→写主文件→清空并恢复媒体与笔记→解锁）。
 - 新鲜度/竞态：视频导入每个文件开始前重新 `requireSession()`，中途锁库会立即中止；写盘统一在 `Dispatchers.IO`。
 
 ### 6.5 Util
@@ -319,12 +324,13 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 - `ItemType`：`PASSWORD、SECURE_NOTE(selectable=false)、CARD、IDENTITY、OTP、CUSTOM`；`SELECTABLE` 过滤掉安全笔记（保留枚举值兼容旧备份）。
 - `VaultItem`：通用 `title/username/password/url/note`；银行卡 `bankName/branchName/cardNumber/cardHolder`；身份 `identityOwner(默认"本人")/realName/idNumber`；OTP `otpIssuer/otpAccount/otpSecret/otpPeriod/otpDigits/otpAlgorithm`；`customFields: List<CustomField(label,value,kind)>`；`createdAt/updatedAt`；`subtitle` 生成列表副标题。
 - `MediaEntry / MediaIndex / SealedMediaArchive / MediaKind`。
+- 笔记（v1.11.0）：`Note(id, title, content, tags, createdAt, updatedAt, deletedAt=0L)`（`isTrashed`、`charCount`、`toMeta()`、`preview()`）；`NoteMeta(id, title, tags, createdAt, updatedAt, deletedAt, charCount, preview)`；`NoteIndex(notes)`；`NoteFulltextIndex(version, updatedAt, postings: Map<token, List<noteId>>, tokensByNote: Map<noteId, List<token>>)`。
 - UI 字段定义：`VaultItemFields.fieldsFor(item)` 按类型生成 `FieldSpec(key,label,value,secret,multiline,choices,canGenerate)`；`updateField` 写回；`searchableText` 供列表搜索（仅内存）。
 
 ### 6.7 `VaultViewModel`
 
-- `VaultUiState`：`initialized, unlocked, items, mediaEntries, videoEntries, busy, progressText, toast, lockedOutUntil, autoLockSeconds, clipboardClearSeconds`。
-- 动作：`refresh`、`createVault`、`unlockWithPassword`（统一 `handleUnlockResult`）、`changeMasterPassword`、`saveItem`、`deleteItem`、设置更新、`copyToClipboard`、`shareExport/exportToUri/importFromUri`、`pickAndEncryptImages`（→ 请求删除原图）、`pickAndEncryptVideos`（→ 进度文本 → SAF 文件尝试删除 → 请求 MediaStore 删除）、`downloadMediaImage`（保存到 `Pictures/私语`）、`deleteMediaImage/deleteVideo`、`loadImage(id,thumbnail)`（缩略图按 ID 缓存）、`loadVideoThumbnail`、`videoDataSourceFactory`、`onAppBackground/onAppForeground/lock`。
+- `VaultUiState`：`initialized, unlocked, items, mediaEntries, videoEntries, noteEntries, trashEntries, notes, noteTrash, busy, progressText, toast, lockedOutUntil, autoLockSeconds, clipboardClearSeconds, …`（`notes` / `noteTrash` 为 v1.11.0 笔记元数据，锁定时清空）。
+- 动作：`refresh`、`createVault`、`unlockWithPassword`（统一 `handleUnlockResult`）、`changeMasterPassword`、`saveItem`、`deleteItem`、设置更新、`copyToClipboard`、`shareExport/exportToUri/importFromUri`、`pickAndEncryptImages`（→ 请求删除原图）、`pickAndEncryptVideos`（→ 进度文本 → SAF 文件尝试删除 → 请求 MediaStore 删除）、`downloadMediaImage`（保存到 `Pictures/私语`）、`deleteMediaImage/deleteVideo`、`loadImage(id,thumbnail)`（缩略图按 ID 缓存）、`loadVideoThumbnail`、`videoDataSourceFactory`、笔记 `saveNote/deleteNote/restoreNote/loadNoteForEdit/searchNotesForUi`（v1.11.0）、`onAppBackground/onAppForeground/lock`。
 - `toast` 通过 `VaultApp` 的 `SnackbarHost` 展示 3.2 秒。
 
 ---
@@ -338,6 +344,8 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 | `Unlock` | `UnlockScreen` | — | `isSetup = !state.initialized`：创建主密码（输入两次+强度提示）或解锁（倒计时禁用） |
 | `Home` | `HomeScreen` | — | 品牌区 + 安全状态条 + 三张入口卡片（查看个人信息/查看图片/查看视频，带数量角标） |
 | `List` | `VaultListScreen` | Home | 条目列表 + 搜索 + 类型图标；右下 FAB 新增；顶栏设置与锁定 |
+| `Notes` | `NotesListScreen` | Home | 笔记列表（v1.11.0）：搜索框走加密全文索引、卡片显示标题/预览/标签/更新时间/字数、删除二次确认进回收站；右下 FAB 新建；顶栏设置与锁定 |
+| `NoteEditor(id?)` | `NoteEditorScreen` | Notes | 笔记新建/编辑（v1.11.0）：标题（可空自动取正文首行）、正文多行、标签输入；保存加密；已有笔记可移入回收站（二次确认）；不存在时提示返回 |
 | `Detail(id)` | `ItemDetailScreen` | List | 字段展示/隐藏、复制（自动清剪贴板）、OTP 实时码与倒计时、编辑、删除确认 |
 | `Editor(id?)` | `ItemEditorScreen` | List | 类型 Chip 切换、动态字段、密码显示切换、密码生成器、自定义字段增删 |
 | `Media` | `MediaGalleryScreen` | Home | 图片缩略图网格、多选导入入口、删除确认 |
@@ -644,6 +652,7 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 
 13. `DuplicateFinderTest`（4 个，JVM 无 Android 依赖）：SHA-256 相同即使无感知哈希也成组；dHash 阈值内（距离 2）成组而距离 16 不成组；空感知哈希不参与近似匹配、`hammingHex` 对非 16 位输入返回 65、全 0 与全 1 距离 64；阈值包含边界且传递链（a-b=4, b-c=4, a-c=8）合并为一组。
 14. `AiResultParserTest`（5 个）：标准三行（含 `<|im_start|>`/`<|im_end|>`）解析；编号/英文冒号/Tags 前缀与标签去重；非结构化输出退化为首行描述；纯特殊 token 输出为空；`LocalLlm.cleanOutput` 去特殊 token 与截断后缀。
+15. 笔记域（v1.11.0，JVM 无 Android 依赖）：`NoteFulltextTest`（10 个：中文单字/双字权重与英文单词小写、检索加权排序与单字不误召回、标题/标签入索引、upsert 替换旧词元与 remove 清空 postings、回收站不入索引、超长截断至 4000 字、snippet 居中与省略号、derive/normalize 标题、标签清洗、正文规范化）；`NoteCipherTest`（6 个：笔记密文往返且不含明文、随机 IV、回收站字段往返、错密钥/错 noteId/篡改密文失败、索引与全文索引 AAD 互相隔离、空索引往返）；`NoteToolsTest`（12 个：新建确认后执行且确认卡/审计/模型视图不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记、删除进回收站与缺失 ID、参数校验、一行式指令含花括号与标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）。
 
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 
@@ -690,6 +699,7 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 4. 仅执行阶段的工具（结果卡/确认卡触发）设 `plannerVisible=false, stage=EXECUTE`；规划阶段可用的工具设默认值并在 `guide` 给出简洁的一行说明（新工具会按注册表自动进入提示词）。
 5. 新资产域的存储与内存缓存：加密文件放 `store.rootDir` 对应子目录并采用「密文临时文件 + fsync + rename」原子写；内存缓存必须在 `VaultRepository` 的 `init` 块通过 `domainMemory.register("<domain>") { ... }` 登记清理动作；备份打包/导入与删除资产时的同步清理不要遗漏。
 6. 补 JVM 单测：工具参数校验（`ToolRegistryTest`）、规划解析（`ActionPlanParserTest/ActionPlannerTest` 可用自定义 `ToolRegistry` 注入只属于测试的 spec）、写操作确认与审计不泄漏（`ToolExecutorTest`）。
+7. 完整参考实现见 v1.11.0 笔记域：`core/model/Note.kt` + `core/note/{NoteCipher,NoteFulltext}.kt` + `VaultRepository` 笔记段 + `ToolRegistry` 4 个 `NOTE` 域 `ToolSpec` + `RepositoryVaultService` 覆盖 + `ui/notes/NotesScreens.kt` + 回收站/备份扩展；新增文件域（v1.12.0）按同一结构复制即可。
 
 ### 其他应用复用本地 LLM
 1. 本地发布 `:llmcore` AAR（`./gradlew :llmcore:assembleRelease`，产物在 `llmcore/build/outputs/aar/`），或直接把 `llmcore/` 作为源码模块引入目标工程。
@@ -753,7 +763,7 @@ AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecut
 
 新增工具步骤：
 1. 在 `ToolRegistry.companion` 增加常量名与 `normalize…Args` 校验（只接受白名单字段并做范围限制）；
-2. 在 `createDefault()` 追加 `ToolSpec`（只读 `readOnly=true`；写操作 `readOnly=false, needConfirm=true`，可撤销的设 `reversible=true`）；若希望模型能规划，还要把工具与参数加入 `ActionPlanParser.ALLOWED_TOOLS` 与 `TOOL_INTENTS`，否则设 `plannerVisible=false, stage=EXECUTE` 只由结果卡触发；
+2. 在 `createDefault()` 追加 `ToolSpec`（只读 `readOnly=true`；写操作 `readOnly=false, needConfirm=true`，可撤销的设 `reversible=true`）；规划阶段可用的工具保持 `plannerVisible=true`（默认值，会自动进入提示词与参数白名单），仅由结果卡/确认卡触发的工具设 `plannerVisible=false, stage=EXECUTE`（模型无法点名）；具体实现见 12 节「新增 AI 工具」与 v1.11.0 笔记域参考实现；
 3. 在 `VaultService` 增加领域方法（参数只用 ID、查询词、标签、时间范围、limit、mediaType 等非敏感字段），并在 `RepositoryVaultService` 用带过滤的 `VaultRepository` 方法实现（不要暴露文件路径）；
 4. 在 `ToolRegistry` 的 `execute…` 返回 `modelView`（只含安全字段的 JSON 字符串）+ `card: ResultCardData`（uiView）+ `text`（会进入聊天文本，禁止包含密码）；
 5. 在 `ToolRegistryTest` / `ToolExecutorTest` 增加白名单、范围、确认、审计用例，在 `ChatScreen` 为新的 `ResultCardData` 变体增加卡片渲染。
@@ -907,6 +917,16 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **自动写入正式标签**：`VideoIndexManager.process` 在 `indexer.run` 返回 `COMPLETED` 且 `videoTagSuggestions` 非空时自动调用 `applyVideoTags`（`AppContainer` 注入 `repository.updateMediaTags(listOf(videoId), tags, emptyList())`），失败静默不影响索引；`applySuggestions` 保留为手动重写接口。视频卡片 `VideoIndexStatusRow` 去掉「应用建议标签」按钮，改为接收 `tags` 并展示「标签：…」；`VideoAiAnalysisDialog` 新增 `videoTags` 参数展示当前视频标签，移除 `onApplySuggestions`。
 - **播放器设置与标签编辑**：`VideoPlayerSettingsDialog` 移除 `playbackSpeed/onSpeedChange` 与倍速 `FilterChip` 行（顶栏下拉为唯一入口），新增 `tags` 与 `onOpenTags`，以 `SettingsEntry` 渲染「查看 AI 分析 / 查看标签」两项；新增 `VideoTagsDialog`（`InputChip` 删除已有标签、`OutlinedTextField` 新增、保存时并入未提交输入，上限 20 个 / 每个 20 字），`VideoPlayerScreen` 新增 `onUpdateTags` 与 `tagsDialogOpen`，`VaultApp` 绑定 `VaultViewModel.updateVideoTags`；`VaultViewModel.applyVideoTagSuggestions` 移除，由 `updateVideoTags(entry, tags)`（按差异计算 add/remove 调 `repository.updateMediaTags`）替代。
 - **测试**：`VideoIndexManagerTest` 新增 `completedIndexAutoAppliesAggregatedTagsWithoutManualConfirm`，验证索引完成即自动写入聚合标签且仅写一次。
+
+### 14.13 笔记域与聊天记笔记（v1.11.0）
+
+- **模型与加密**：新增 `core/model/Note.kt`（`Note/NoteMeta/NoteIndex/NoteFulltextIndex`），`core/note/NoteCipher.kt`（`NoteCipher.sealNote/openNote` 用 `CryptoConstants.noteDocAad(noteId)`，`sealIndex/openIndex`、`sealFulltext/openFulltext` 用固定 AAD；`openNote` 校验密文内 `id` 与文件名一致；全部 open 失败返回 null）；`CryptoConstants` 新增 `AAD_NOTE_DOC="vaultguard:note-doc:v1"`、`AAD_NOTE_INDEX="vaultguard:note-index:v1"`、`AAD_NOTE_FULLTEXT="vaultguard:note-fulltext:v1"` 与 `noteDocAad(noteId)`。
+- **全文检索**：`core/note/NoteFulltext.kt` 纯 Kotlin 实现：CJK 单字权重 1 + 相邻双字权重 2、英文/数字小写单词（长度≥2 权重 2，否则 1）；只索引前 `MAX_INDEX_CHARS=4000` 字（标题/标签/正文拼接）；`postings: token → noteIds`、`tokensByNote: noteId → tokens` 支持增量 upsert/remove；`search` 为 OR 加权打分（降序、同分 noteId 升序），查询含权重 2 词元时只按权重 2 词元匹配（单字查询才退回单字），避免「周」命中「周末」类误召回；`snippet` 围绕命中截取约 90 字；`normalizeTitle/deriveTitle/sanitizeTags/normalizeContent` 统一约束（标题 80/正文 10000/标签 20×20/查询 60）。
+- **仓储**：`VaultRepository` 新增「加密笔记」整段（字段 `noteIndexCache/noteCache/noteFulltextCache`、`notesDir=vault/notes`、`notesIndexFile`、`noteFulltextFile=vault/index/notes-fulltext.enc.json`、`writeAtomicText` 原子写辅助、`readNoteFile/readNoteIndexFile/writeNoteIndexFile/rebuildNoteIndex/loadNoteIndex/loadNoteFulltext/readNoteInternal`）；公开 `createNote/updateNote/trashNotes/restoreNotes/noteMetas/noteTrashMetas/noteByIds/readNoteById/searchNotes`，私有 `purgeTrashedNotes`；`emptyTrash()` 先按原逻辑删媒体再永久删回收站笔记并返回总数；`buildBackupPayload` 收集有效笔记密文，无视频且媒体 ≤8 MiB 且无笔记时保留旧单 JSON，否则 ZIP 增加 `notes/`；`importFromUri` 先清空 `vault/notes` 与索引，再从 `readBackup` 解出的 `media/`、`notes/` 子目录恢复（`restoreNoteFile` 校验文件名 `[A-Za-z0-9._-]{1,96}.enc.json`）；`DomainMemory` 在 `init` 块注册 `"notes"` 清空三类缓存。
+- **工具与 Service**：`VaultService` 新增默认实现方法 `searchNotes/noteCards/createNote/updateNote/trashNotes` 与数据类 `NoteQuery/NoteSummary/NoteCard/NewNoteRequest/NotePatch/NoteUpdate`；`RepositoryVaultService` 对应实现（`trashNotes` 先过滤出活跃 ID 再统计 `missingIds`）；`ToolRegistry` 新增 `TOOL_SEARCH_NOTES/TOOL_CREATE_NOTE/TOOL_UPDATE_NOTE/TOOL_DELETE_NOTE` 常量、`normalizeGenericArgs`（未内置专用规范化器的工具按 `requiredArgs/argMaxLengths/argChoices/argIntRanges/argListMaxSize/argListItemMax` 统一校验，默认值 60/1..50/50/64）与 4 个 `NOTE` 域 `ToolSpec`、`resolveNoteTargets/summarizeCreateNote/summarizeUpdateNote`、`executeSearchNotes/executeCreateNote/executeUpdateNote/executeDeleteNote`；`ResultCardData` 新增 `Notes(notes, query)`；`ActionPlanParser.parseCompactCandidate` 的 JSON 行跳过规则改为只看首字符 `{`/`}`（一行式笔记正文可含花括号），`content` 在两个写工具中登记 `allowPathLikeArgs`。
+- **提示词与规划**：`ActionPrompts.buildToolGuide` 补笔记使用规则、`FEW_SHOT_EXAMPLES` 增至 5 条（新增“帮我记一条笔记”示例，按预算取前 N 条）；`ActionPlanner` 未知工具追问与 `clarifyQuestion` 增加笔记类文案；`ActionModels.Intent` 增加 `SEARCH_NOTES/CREATE_NOTE/UPDATE_NOTE/DELETE_NOTE`。
+- **UI**：新增 `ui/notes/NotesScreens.kt`（`NotesListScreen`、`NoteEditorScreen`、`formatNoteTime`、`parseNoteTags`）；`ChatScreen` 新增 `onOpenNotes/onOpenNote` 参数、底部与 FALLBACK 入口“笔记”芯片、`ResultCardData.Notes → NotesCard`（点击跳转 `Route.NoteEditor(id)`）；`VaultApp` 新增 `Route.Notes/Route.NoteEditor(id?)`、父级/标题、FAB、`NotesListScreen`/`NoteEditorScreen` 渲染与 `TrashScreen` 笔记回收站参数；`VaultViewModel` 新增 `notes/noteTrash` 状态与 `loadNoteForEdit/searchNotesForUi/saveNote/deleteNote/restoreNote`；`TrashScreen` 合并展示媒体与笔记（`NoteTrashRow`），计数、清空确认与内存提示同步包含笔记。
+- **测试与构建**：新增 `NoteFulltextTest`(10)、`NoteCipherTest`(6)、`NoteToolsTest`(12)；`ToolRegistryTest` 首个用例改为断言 10 个工具全集与 7 个 plannerVisible 工具及 4 个笔记工具 spec 属性；`FakeVaultService` 增加内存笔记域；`ActionPlannerTest/ActionPlanParserTest` 假工具名改为 `create_memo` 避免与真实工具有重名；`testDebugUnitTest` **217/217** 通过；`assembleRelease` 成功，APK 为 versionCode 28 / versionName 1.11.0，权限清单无新增权限。
 
 ### 14.12 工具链 spec 驱动与统一缓存清理（v1.10.0）
 

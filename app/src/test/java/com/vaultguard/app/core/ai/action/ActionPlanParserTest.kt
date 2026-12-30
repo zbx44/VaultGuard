@@ -212,7 +212,7 @@ class ActionPlanParserTest {
     @Test
     fun longTextArgUsesSpecLimitAndStaysOutOfAuditSummary() {
         val createNote = ToolSpec(
-            name = "create_note",
+            name = "create_memo",
             description = "新建一条加密笔记（写操作，必须用户确认后执行）",
             domain = ToolDomain.NOTE,
             keywords = listOf("笔记", "记录"),
@@ -226,7 +226,7 @@ class ActionPlanParserTest {
         val registry = registryWith(createNote)
 
         val longContent = "这是一段很长的笔记正文，".repeat(20) + "见 content://demo/notes/1"
-        val plan = success("create_note|title=旅行计划|content=$longContent", registry)
+        val plan = success("create_memo|title=旅行计划|content=$longContent", registry)
         assertEquals("旅行计划", plan.args.text("title"))
         assertEquals(longContent, plan.args.text("content"))
 
@@ -236,10 +236,10 @@ class ActionPlanParserTest {
         assertFalse(summary.contains("这是一段很长的笔记正文"))
 
         // 超过 spec 上限被拒绝；普通工具默认 60 字上限仍生效
-        assertTrue(failure("create_note|title=旅行计划|content=${"字".repeat(5001)}", registry).isNotBlank())
+        assertTrue(failure("create_memo|title=旅行计划|content=${"字".repeat(5001)}", registry).isNotBlank())
         assertTrue(failure("search_accounts|query=${"长".repeat(61)}").isNotBlank())
         // 未在 allowPathLikeArgs 登记的文本仍拒绝本机路径（title 未登记，content 已登记）
-        assertTrue(failure("""{"tool":"create_note","args":{"title":"/storage/emulated/0/a","content":"正文"}}""", registry).contains("路径"))
+        assertTrue(failure("""{"tool":"create_memo","args":{"title":"/storage/emulated/0/a","content":"正文"}}""", registry).contains("路径"))
     }
 
     @Test

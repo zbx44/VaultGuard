@@ -28,6 +28,7 @@ import com.vaultguard.app.core.ai.LlmModelStatus
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.ai.aiUnavailableReason
 import com.vaultguard.app.core.ai.tools.AuditEntry
+import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
@@ -36,6 +37,8 @@ import com.vaultguard.app.core.uc.UcImportBatchResult
 import com.vaultguard.app.core.uc.UcImportFailure
 import com.vaultguard.app.core.uc.UcImportRequest
 import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.model.Note
+import com.vaultguard.app.core.model.NoteMeta
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.DuplicateGroup
 import com.vaultguard.app.core.storage.GallerySaveResult
@@ -78,6 +81,10 @@ data class VaultUiState(
     val duplicateGroups: List<DuplicateGroup>? = null,
     /** 回收站条目（移入回收站、可恢复） */
     val trashEntries: List<MediaEntry> = emptyList(),
+    /** 加密笔记（有效，按更新时间倒序） */
+    val notes: List<NoteMeta> = emptyList(),
+    /** 回收站里的笔记 */
+    val noteTrash: List<NoteMeta> = emptyList(),
     /** UC 视频导入进度文字；null 表示当前没有导入任务 */
     val ucProgress: String? = null,
     /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
@@ -161,6 +168,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
                     noteEntries = runCatching { repository.allNoteEntries() }.getOrDefault(emptyMap()),
                     trashEntries = runCatching { repository.trashEntries() }.getOrDefault(emptyList()),
+                    notes = runCatching { repository.noteMetas() }.getOrDefault(emptyList()),
+                    noteTrash = runCatching { repository.noteTrashMetas() }.getOrDefault(emptyList()),
                     autoLockSeconds = repository.autoLockSeconds,
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = llmStatus,
@@ -602,10 +611,74 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun emptyTrash() {
         viewModelScope.launch {
             runCatching { repository.emptyTrash() }
-                .onSuccess { showToast("已清空回收站（永久删除 $it 个媒体）") }
+                .onSuccess { showToast("已清空回收站（永久删除 $it 项）") }
                 .onFailure { showToast("清空失败：${it.message ?: "未知错误"}") }
             clearImageCache()
             videoIndexManager.refreshFromStore()
+            refresh()
+        }
+    }
+
+    // ---------------- 加密笔记（与聊天工具共用同一套加密存储） ----------------
+
+    /** 读取单条有效笔记（详情 / 编辑页）；不存在或在回收站返回 null */
+    suspend fun loadNoteForEdit(id: String): Note? =
+        runCatching { repository.readNoteById(id) }.getOrNull()
+
+    /** 笔记列表页搜索（走加密全文倒排索引）；空查询返回空列表 */
+    suspend fun searchNotesForUi(query: String): List<NoteSummary> {
+        if (query.isBlank()) return emptyList()
+        return runCatching { repository.searchNotes(query, null, 30) }.getOrDefault(emptyList())
+    }
+
+    /** 新建或修改笔记；成功后回调笔记 ID */
+    fun saveNote(
+        id: String?,
+        title: String,
+        content: String,
+        tags: List<String>,
+        onSaved: (String) -> Unit
+    ) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val saved = runCatching {
+                if (id == null) {
+                    repository.createNote(title, content, tags).id
+                } else {
+                    repository.updateNote(id, title, content, tags)?.id
+                }
+            }
+            _uiState.update { it.copy(busy = false) }
+            saved.onSuccess { newId ->
+                if (newId == null) {
+                    showToast("没有找到这条笔记（可能已移入回收站）")
+                } else {
+                    showToast(if (id == null) "已保存笔记（已加密）" else "已更新笔记（已加密）")
+                    refresh()
+                    onSaved(newId)
+                }
+            }.onFailure { showToast("保存失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    /** 笔记移入回收站（可恢复） */
+    fun deleteNote(id: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { repository.trashNotes(listOf(id)) }
+                .onSuccess { showToast("已把笔记移入回收站（可恢复）") }
+                .onFailure { showToast("删除失败：${it.message ?: "未知错误"}") }
+            refresh()
+            onDone()
+        }
+    }
+
+    /** 回收站：恢复笔记 */
+    fun restoreNote(meta: NoteMeta) {
+        viewModelScope.launch {
+            runCatching { repository.restoreNotes(listOf(meta.id)) }
+                .onSuccess { showToast("已恢复笔记「${meta.title.take(20)}」") }
+                .onFailure { showToast("恢复失败：${it.message ?: "未知错误"}") }
             refresh()
         }
     }
@@ -1260,7 +1333,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 aiProfile = null,
                 aiChecking = false,
                 aiCheckProgress = null,
-                videoIndexes = emptyMap()
+                videoIndexes = emptyMap(),
+                notes = emptyList(),
+                noteTrash = emptyList()
             )
         }
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载

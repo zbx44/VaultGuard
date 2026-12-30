@@ -5,6 +5,7 @@ import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.model.FieldKind
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.MediaEntry
+import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.VaultRepository
 import java.util.Calendar
@@ -170,6 +171,38 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         val saved = repository.addItem(item)
         return saved.toCard()
     }
+
+    // ---------------- 笔记域（v1.11）：只通过仓储读写，不接触路径/密钥 ----------------
+
+    override suspend fun searchNotes(query: NoteQuery): List<NoteSummary> =
+        repository.searchNotes(query.query, query.tag, query.limit)
+
+    override suspend fun noteCards(ids: List<String>): List<NoteCard> =
+        repository.noteByIds(ids).map { it.toCard() }
+
+    override suspend fun createNote(request: NewNoteRequest): NoteCard =
+        repository.createNote(request.title, request.content, request.tags).toCard()
+
+    override suspend fun updateNote(patch: NotePatch): NoteCard? =
+        repository.updateNote(patch.id, patch.title, patch.content, patch.tags)?.toCard()
+
+    override suspend fun trashNotes(ids: List<String>): NoteUpdate {
+        if (ids.isEmpty()) return NoteUpdate(0, emptyList())
+        val active = repository.noteMetas().filterNot { it.isTrashed }.map { it.id }.toSet()
+        val eligible = ids.filter { it in active }
+        val missing = ids.filterNot { it in active }
+        val changed = repository.trashNotes(eligible)
+        return NoteUpdate(changed, missing)
+    }
+
+    private fun Note.toCard(): NoteCard = NoteCard(
+        id = id,
+        title = title,
+        content = content,
+        tags = tags,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
 
     private suspend fun allowedIds(): Set<String> = repository.searchableMedia().map { it.id }.toSet()
 

@@ -2,6 +2,7 @@ package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,13 +23,19 @@ class ToolRegistryTest {
     }
 
     @Test
-    fun defaultRegistryRegistersSixToolsAndOnlyThreePlannerVisible() {
+    fun defaultRegistryRegistersAllToolsIncludingNotesAndPlannerExposesReadAndWriteTools() {
         assertEquals(
-            setOf("search_accounts", "search_media", "update_tags", "add_to_album", "trash_media", "create_account"),
+            setOf(
+                "search_accounts", "search_media", "update_tags", "add_to_album", "trash_media", "create_account",
+                "search_notes", "create_note", "update_note", "delete_note"
+            ),
             registry.all().map { it.name }.toSet()
         )
         assertEquals(
-            setOf("search_accounts", "search_media", "update_tags"),
+            setOf(
+                "search_accounts", "search_media", "update_tags",
+                "search_notes", "create_note", "update_note", "delete_note"
+            ),
             registry.plannerVisible().map { it.name }.toSet()
         )
         assertTrue(registry.spec("search_accounts")!!.readOnly)
@@ -42,6 +49,21 @@ class ToolRegistryTest {
         assertEquals(ToolDomain.ACCOUNT, registry.spec("search_accounts")!!.domain)
         assertEquals(ToolDomain.ACCOUNT, registry.spec("create_account")!!.domain)
         assertEquals(ToolDomain.MEDIA, registry.spec("search_media")!!.domain)
+
+        // 笔记域：search_notes 只读；create/update/delete 写操作必须确认且可恢复（删除进回收站）
+        val searchNotes = registry.spec(ToolRegistry.TOOL_SEARCH_NOTES)!!
+        assertEquals(ToolDomain.NOTE, searchNotes.domain)
+        assertTrue(searchNotes.readOnly)
+        assertFalse(searchNotes.needConfirm)
+        assertTrue(searchNotes.plannerVisible)
+        for (name in listOf(ToolRegistry.TOOL_CREATE_NOTE, ToolRegistry.TOOL_UPDATE_NOTE, ToolRegistry.TOOL_DELETE_NOTE)) {
+            val spec = registry.spec(name)!!
+            assertEquals(ToolDomain.NOTE, spec.domain)
+            assertFalse(spec.readOnly)
+            assertTrue(spec.needConfirm)
+            assertTrue(spec.reversible)
+            assertTrue(spec.plannerVisible)
+        }
     }
 
     @Test

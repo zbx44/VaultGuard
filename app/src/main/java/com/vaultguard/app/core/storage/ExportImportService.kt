@@ -20,14 +20,15 @@ import java.util.zip.ZipOutputStream
 
 /**
  * 一次导出的内容：
- *  - 没有视频时是旧版单 JSON（图片密文以 base64 放在 mediaArchives 中），保持与旧备份完全兼容；
- *  - 含视频时是 ZIP 容器：vault.json + 原始加密媒体文件（图片/视频密文与视频缩略图密文），
+ *  - 没有视频、没有笔记且图片较小时是旧版单 JSON（图片密文以 base64 放在 mediaArchives 中），保持与旧备份完全兼容；
+ *  - 含视频或笔记时是 ZIP 容器：vault.json + 原始加密媒体文件（media/）与加密笔记文件（notes/），
  *    全程流式拷贝，不会把大视频读进内存。
  */
 class BackupPayload(
     val vaultJson: String,
     val mediaFiles: List<File>,
-    val asZip: Boolean
+    val noteFiles: List<File> = emptyList(),
+    val asZip: Boolean = false
 )
 
 /** 读取到的备份内容；Archive 的 tempDir 中存放解包出的密文文件（校验密码通过后才会移入保险箱） */
@@ -69,9 +70,16 @@ class ExportImportService {
         zip.write(payload.vaultJson.toByteArray(Charsets.UTF_8))
         zip.closeEntry()
         val buffer = ByteArray(128 * 1024)
-        for (file in payload.mediaFiles) {
-            if (!file.exists()) continue
-            zip.putNextEntry(ZipEntry(MEDIA_DIR_PREFIX + file.name))
+        writeFiles(zip, MEDIA_DIR_PREFIX, payload.mediaFiles, buffer)
+        writeFiles(zip, NOTES_DIR_PREFIX, payload.noteFiles, buffer)
+        zip.finish()
+        out.flush()
+    }
+
+    private fun writeFiles(zip: ZipOutputStream, prefix: String, files: List<File>, buffer: ByteArray) {
+        for (file in files) {
+            if (!file.exists() || !SAFE_FILE_NAME.matches(file.name)) continue
+            zip.putNextEntry(ZipEntry(prefix + file.name))
             FileInputStream(file).use { input ->
                 while (true) {
                     val n = input.read(buffer)
@@ -81,8 +89,6 @@ class ExportImportService {
             }
             zip.closeEntry()
         }
-        zip.finish()
-        out.flush()
     }
 
     /**
@@ -116,11 +122,10 @@ class ExportImportService {
                                     vaultJson = readTextLimited(zip, MAX_VAULT_JSON_BYTES)
                                 }
                                 name.startsWith(MEDIA_DIR_PREFIX) -> {
-                                    val fileName = name.substringAfterLast('/')
-                                    if (SAFE_FILE_NAME.matches(fileName)) {
-                                        val target = File(tempDir, fileName)
-                                        target.outputStream().use { out -> zip.copyTo(out, 128 * 1024) }
-                                    }
+                                    extractEntry(zip, tempDir, MEDIA_SUBDIR, name)
+                                }
+                                name.startsWith(NOTES_DIR_PREFIX) -> {
+                                    extractEntry(zip, tempDir, NOTES_SUBDIR, name)
                                 }
                             }
                         }
@@ -131,6 +136,15 @@ class ExportImportService {
                 BackupContent.Archive(parse(json), tempDir)
             }
         }
+
+    /** 把 zip 条目流式解到 tempDir/<subDir>/ 下；文件名白名单校验防止路径穿越 */
+    private fun extractEntry(zip: ZipInputStream, tempDir: File, subDir: String, entryName: String) {
+        val fileName = entryName.substringAfterLast('/')
+        if (!SAFE_FILE_NAME.matches(fileName)) return
+        val dir = File(tempDir, subDir).apply { mkdirs() }
+        val target = File(dir, fileName)
+        target.outputStream().use { out -> zip.copyTo(out, 128 * 1024) }
+    }
 
     private fun readTextLimited(input: InputStream, limit: Int): String {
         val out = ByteArrayOutputStream()
@@ -149,6 +163,10 @@ class ExportImportService {
     companion object {
         private const val VAULT_JSON_ENTRY = "vault.json"
         private const val MEDIA_DIR_PREFIX = "media/"
+        private const val NOTES_DIR_PREFIX = "notes/"
+        /** 备份解包后的子目录名（与 ZIP 条目前缀对应） */
+        const val MEDIA_SUBDIR = "media"
+        const val NOTES_SUBDIR = "notes"
         private const val MAX_VAULT_JSON_BYTES = 64 * 1024 * 1024
         private val SAFE_FILE_NAME = Regex("[A-Za-z0-9._-]{1,96}")
     }

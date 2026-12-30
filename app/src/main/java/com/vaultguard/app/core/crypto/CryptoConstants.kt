@@ -23,10 +23,19 @@ object CryptoConstants {
     const val AAD_AI_PROFILE = "vaultguard:ai-profile:v1"
     /** 视频片段索引缓存（vault/index/video_segments/<videoId>.enc.json），AAD 绑定 videoId */
     const val AAD_VIDEO_INDEX = "vaultguard:video-index:v1"
+    /** 笔记正文密文（vault/notes/<id>.enc.json），AAD 绑定 noteId */
+    const val AAD_NOTE_DOC = "vaultguard:note-doc:v1"
+    /** 笔记元数据索引（vault/notes/notes-index.enc.json） */
+    const val AAD_NOTE_INDEX = "vaultguard:note-index:v1"
+    /** 笔记全文倒排索引（vault/index/notes-fulltext.enc.json，可重建） */
+    const val AAD_NOTE_FULLTEXT = "vaultguard:note-fulltext:v1"
     fun itemAad(id: String): ByteArray = "vaultguard:item:v1:$id".toByteArray(Charsets.UTF_8)
     fun mediaAad(id: String): ByteArray = "vaultguard:media:v1:$id".toByteArray(Charsets.UTF_8)
     fun videoIndexAad(videoId: String): ByteArray =
         "$AAD_VIDEO_INDEX:$videoId".toByteArray(Charsets.UTF_8)
+    /** 笔记正文 AAD 绑定 noteId，防止密文被挪到其他笔记 */
+    fun noteDocAad(noteId: String): ByteArray =
+        "$AAD_NOTE_DOC:$noteId".toByteArray(Charsets.UTF_8)
     /** 条目图片备注：AAD 同时绑定条目 ID 与图片 ID，防止密文被挪到其他条目 */
     fun noteAad(itemId: String, imageId: String): ByteArray =
         "vaultguard:note:v1:$itemId:$imageId".toByteArray(Charsets.UTF_8)

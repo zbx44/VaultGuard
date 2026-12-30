@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.10.0（versionCode 27）
+> 当前版本：v1.11.0（versionCode 28）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-30。
 
@@ -150,6 +150,19 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.18 笔记域与聊天记笔记（v1.11.0）
+
+本轮是「横向扩展资产域」的第一步：新增第三种加密资产「笔记」，并验证 v1.10.0 spec 驱动工具链的扩展性——**新增资产域 = 新增存储 + Service 方法 + 4 个 `ToolSpec`**，`ActionPlanParser / ActionPlanner / ToolExecutor / ActionPrompts` 均零改动（仅提示词补充规则与 1 条示例）。
+
+- **加密存储**：每条笔记独立密文 `vault/notes/<id>.enc.json`（`NoteCipher.sealNote`，VMK + 独立 IV + AAD `vaultguard:note-doc:v1:<noteId>` 绑定 ID；读取时校验密文内 `id` 与文件名一致）；元数据索引 `vault/notes/notes-index.enc.json`（AAD `vaultguard:note-index:v1`）与中文全文倒排索引 `vault/index/notes-fulltext.enc.json`（AAD `vaultguard:note-fulltext:v1`）分别加密；索引缺失或损坏时可从逐条笔记密文重建（元数据索引重建后落盘，全文索引按版本号 `NoteFulltext.INDEX_VERSION` 自动重建）；所有写入均为同目录 `.tmp` + fsync + rename 原子替换。内存缓存 `noteIndexCache / noteCache / noteFulltextCache` 已在 `DomainMemory` 注册 `"notes"` 域，锁定与导入备份时统一清空。
+- **笔记模型与检索**（`core/model/Note.kt`、`core/note/NoteFulltext.kt`）：`Note(id, title, content, tags, createdAt, updatedAt, deletedAt)`；标题空时取正文首行（≤20 字），仍空用「未命名笔记」；正文上限 10000 字、标题 80 字、标签最多 20 个各 20 字；分词为中文单字（权重 1）+ 相邻双字（权重 2）、英文/数字小写单词（≥2 字符权重 2，否则 1），只索引前 4000 字，标题/标签/正文一起入索引；检索 OR 加权打分（命中权重之和降序、同分按更新时间降序），**查询含双字/单词时只用权重 2 词元匹配**，避免单字（如「周」命中「周末」）造成误召回，仅单字查询才退回单字匹配；`snippet` 围绕首个命中截取约 90 字并压缩空白，列表与模型视图只拿摘要片段。回收站里的笔记不入全文索引。
+- **AI 工具**（`ToolRegistry.createDefault()`，domain=NOTE，全部 `plannerVisible=true`）：`search_notes`（只读，`query/tag/limit`，返回标题/标签/命中片段/字数/更新时间，模型视图片段 ≤80 字）、`create_note`（写、需确认、reversible，`title/content/tags`，标题与正文不能同时为空，`content` 允许路径样字符、`title` 仍受限，`auditExcludedArgs=content`，确认卡只显示「在「笔记」新建笔记「标题」（约 N 字，标签：…）」）、`update_note`（写、需确认、可恢复，`noteId` 必填，至少改 title/content/tags 之一，标题不可为空白，目标解析显示当前标题，确认卡不显示正文）、`delete_note`（写、需确认、可恢复，`noteIds` 必填 ≤50 项，按 ID 查标题显示，确认后移入回收站）。`create_note/update_note` 的 `modelView` 只回传 ID、标题、字数，不回传正文；所有写工具未确认前不写入，确认一次性消费；删除为软删除（`deletedAt`），可在回收站恢复。
+- **仓储与备份**（`VaultRepository`、`ExportImportService`）：`createNote / updateNote / trashNotes / restoreNotes / purgeTrashedNotes / noteMetas / noteTrashMetas / noteByIds / readNoteById / searchNotes`；`emptyTrash()` 同时永久删除回收站笔记密文并清理索引，返回「媒体数 + 笔记数」；备份 `notes/` 目录随 ZIP 导出（无视频且媒体 ≤8 MiB 且无笔记时仍走旧单 JSON，保持兼容），`readBackup` 将 `media/` 与 `notes/` 分别解包到临时子目录，导入时先整体清空 `vault/notes` 再恢复合法密文文件（文件名仅允许 `[A-Za-z0-9._-]{1,96}.enc.json`，非法文件跳过），旧备份（仅 `media/`）仍可导入。
+- **UI**：`ui/notes/NotesScreens.kt` 新增 `NotesListScreen`（搜索框走加密全文索引、笔记卡片标题/预览/标签/更新时间/字数、删除二次确认进回收站）与 `NoteEditorScreen`（新建/编辑标题、正文、标签，字数提示，移入回收站二次确认，笔记不存在时给出返回提示）；`VaultApp` 新增 `Notes` / `NoteEditor(id?)` 路由与 FAB；聊天首屏底部入口新增「笔记」，`ResultCardData.Notes` 渲染为 `NotesCard`（标题/片段/标签/更新时间，点击打开笔记编辑页）；欢迎语补充“找笔记、记笔记”；回收站页同时列出笔记（图标、字数、移入时间）并支持恢复，清空提示与数量统计包含笔记。
+- **提示词与规则**：`ActionPrompts.buildToolGuide` 补充“找笔记用 search_notes；用户说“记一下/帮我记/记一条笔记”用 create_note，正文保留用户原话”；few-shot 示例增至 5 条（新增“帮我记一条笔记”示例，HIGH 档带前 4 条含该示例，MEDIUM/LOW 仍只带账号/媒体示例，不增加低档延迟）；`ActionPlanParser.parseCompactCandidate` 只跳过以 `{`/`}` 开头的 JSON 行，允许一行式正文含花括号；`ActionPlanner` 未知工具追问与 `clarifyQuestion` 补充笔记类文案；`RulePlanner` 不接管笔记请求（无账号词）。
+- **测试与构建**：新增 `core/note/NoteFulltextTest.kt`（10 项）、`core/note/NoteCipherTest.kt`（6 项：密文不含明文、随机 IV、错密钥/错 noteId/篡改失败、索引/全文索引 AAD 隔离、空索引兼容）、`core/ai/tools/NoteToolsTest.kt`（12 项：新建确认后执行且确认卡/审计/模型视图均不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记不报错、删除进回收站与缺失 ID 提示、参数校验、一行式指令含花括号/标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）；`ToolRegistryTest` 更新为 10 个工具全集与每工具属性断言；`FakeVaultService` 增加笔记域内存实现；`ActionPlannerTest / ActionPlanParserTest` 的测试假工具改名 `create_memo` 避免与真实工具重名；JVM 单测 **217/217** 通过；`assembleRelease` 成功，APK 为 versionCode 28 / versionName 1.11.0，权限清单未新增权限（无网络、无数据库依赖）。
+- **未做 / 下一版**：文件域（v1.12.0：导入已有文件 + 搜索/改名/移动/删除）、本地 RAG 工具化（v1.13.0）、两阶段路由与低风险免确认（v1.14.0，默认关闭）。本轮未在真机验证聊天记笔记端到端交互（需本地模型输出符合的话术）。
 
 ### 2.17 工具链 spec 驱动与统一缓存清理（v1.10.0）
 

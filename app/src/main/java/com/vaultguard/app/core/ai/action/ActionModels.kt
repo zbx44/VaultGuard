@@ -13,6 +13,10 @@ value class Intent private constructor(val name: String) {
         val SEARCH_ACCOUNTS = Intent("search_accounts")
         val SEARCH_MEDIA = Intent("search_media")
         val UPDATE_TAGS = Intent("update_tags")
+        val SEARCH_NOTES = Intent("search_notes")
+        val CREATE_NOTE = Intent("create_note")
+        val UPDATE_NOTE = Intent("update_note")
+        val DELETE_NOTE = Intent("delete_note")
         val UNKNOWN = Intent("unknown")
 
         private val UNKNOWN_WORDS = setOf("unknown", "unsupported", "none", "")

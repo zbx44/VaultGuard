@@ -1,6 +1,8 @@
 package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.model.ItemType
+import com.vaultguard.app.core.model.Note
+import com.vaultguard.app.core.note.NoteFulltext
 
 /** 测试用内存 VaultService：不依赖 Android / 真实存储，记录调用并支持基本筛选 */
 open class FakeVaultService : VaultService {
@@ -151,4 +153,94 @@ open class FakeVaultService : VaultService {
         accounts.add(card)
         return card
     }
+
+    // ---------------- 笔记域 fake（内存列表，供笔记工具单测） ----------------
+
+    val notes = mutableListOf<Note>()
+    val noteQueries = mutableListOf<NoteQuery>()
+    val createNoteCalls = mutableListOf<NewNoteRequest>()
+    val updateNoteCalls = mutableListOf<NotePatch>()
+    val trashNoteCalls = mutableListOf<List<String>>()
+    private var noteSeq = 0
+
+    override suspend fun searchNotes(query: NoteQuery): List<NoteSummary> {
+        noteQueries.add(query)
+        val q = query.query?.trim()?.lowercase().orEmpty()
+        val tag = query.tag?.trim().orEmpty()
+        return notes.asSequence()
+            .filter { !it.isTrashed }
+            .filter { tag.isEmpty() || it.tags.any { t -> t.equals(tag, ignoreCase = true) } }
+            .filter { note ->
+                q.isEmpty() || note.title.lowercase().contains(q) ||
+                    note.content.lowercase().contains(q) ||
+                    note.tags.any { it.lowercase().contains(q) }
+            }
+            .sortedByDescending { it.updatedAt }
+            .take(query.limit)
+            .map { note ->
+                NoteSummary(
+                    id = note.id,
+                    title = note.title,
+                    snippet = NoteFulltext.snippet(note.content, query.query),
+                    tags = note.tags,
+                    updatedAt = note.updatedAt,
+                    charCount = note.content.length
+                )
+            }
+            .toList()
+    }
+
+    override suspend fun noteCards(ids: List<String>): List<NoteCard> {
+        val active = notes.filter { !it.isTrashed }.associateBy { it.id }
+        return ids.mapNotNull { active[it]?.toCard() }
+    }
+
+    override suspend fun createNote(request: NewNoteRequest): NoteCard {
+        createNoteCalls.add(request)
+        val now = 1_000L + noteSeq
+        val content = NoteFulltext.normalizeContent(request.content)
+        val note = Note(
+            id = "note-${++noteSeq}",
+            title = NoteFulltext.normalizeTitle(request.title, content),
+            content = content,
+            tags = NoteFulltext.sanitizeTags(request.tags),
+            createdAt = now,
+            updatedAt = now
+        )
+        notes.add(note)
+        return note.toCard()
+    }
+
+    override suspend fun updateNote(patch: NotePatch): NoteCard? {
+        updateNoteCalls.add(patch)
+        val index = notes.indexOfFirst { it.id == patch.id && !it.isTrashed }
+        if (index < 0) return null
+        val existing = notes[index]
+        val updated = existing.copy(
+            title = patch.title?.trim()?.takeIf { it.isNotEmpty() } ?: existing.title,
+            content = patch.content?.let { NoteFulltext.normalizeContent(it) } ?: existing.content,
+            tags = patch.tags?.let { NoteFulltext.sanitizeTags(it) } ?: existing.tags,
+            updatedAt = existing.updatedAt + 1
+        )
+        notes[index] = updated
+        return updated.toCard()
+    }
+
+    override suspend fun trashNotes(ids: List<String>): NoteUpdate {
+        trashNoteCalls.add(ids)
+        var changed = 0
+        val missing = mutableListOf<String>()
+        for (id in ids) {
+            val index = notes.indexOfFirst { it.id == id && !it.isTrashed }
+            if (index < 0) {
+                missing.add(id)
+                continue
+            }
+            notes[index] = notes[index].copy(deletedAt = 2_000L)
+            changed++
+        }
+        return NoteUpdate(changed, missing)
+    }
+
+    private fun Note.toCard(): NoteCard = NoteCard(id, title, content, tags, createdAt, updatedAt)
 }

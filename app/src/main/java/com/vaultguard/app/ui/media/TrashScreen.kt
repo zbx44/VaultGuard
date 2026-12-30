@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Card
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaSource
+import com.vaultguard.app.core.model.NoteMeta
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.IconTile
@@ -50,16 +52,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 回收站：移入回收站的图片/视频可恢复或清空；清空后密文永久删除 */
+/** 回收站：移入回收站的图片/视频与笔记可恢复或清空；清空后密文永久删除 */
 @Composable
 fun TrashScreen(
     entries: List<MediaEntry>,
     busy: Boolean,
     loadThumbnail: suspend (String) -> ImageBitmap?,
     onRestore: (MediaEntry) -> Unit,
-    onEmpty: () -> Unit
+    onEmpty: () -> Unit,
+    noteEntries: List<NoteMeta> = emptyList(),
+    onRestoreNote: (NoteMeta) -> Unit = {}
 ) {
     var confirmEmpty by remember { mutableStateOf(false) }
+    val total = entries.size + noteEntries.size
     Column(Modifier.fillMaxSize()) {
         Card(
             modifier = Modifier
@@ -87,14 +92,14 @@ fun TrashScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "已移入的图片/视频不会出现在相册、视频列表和 AI 搜索中",
+                            text = "已移入的图片/视频/笔记不会出现在相册、视频列表、笔记列表和 AI 搜索中",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    PillBadge(text = "${entries.size} 个")
+                    PillBadge(text = "$total 项")
                 }
-                if (entries.isNotEmpty()) {
+                if (total > 0) {
                     AppOutlinedButton(
                         text = "清空回收站（不可恢复）",
                         icon = Icons.Rounded.DeleteForever,
@@ -107,7 +112,7 @@ fun TrashScreen(
             }
         }
 
-        if (entries.isEmpty()) {
+        if (total == 0) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -120,7 +125,7 @@ fun TrashScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "在聊天卡片或播放页删除的图片/视频会先进入这里，可随时恢复。",
+                    text = "在聊天卡片、播放页或笔记页删除的图片/视频/笔记会先进入这里，可随时恢复。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -130,6 +135,9 @@ fun TrashScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                items(noteEntries, key = { "note-${it.id}" }) { meta ->
+                    NoteTrashRow(meta, onRestoreNote)
+                }
                 items(entries, key = { it.id }) { entry ->
                     TrashRow(entry, loadThumbnail, onRestore)
                 }
@@ -138,9 +146,13 @@ fun TrashScreen(
     }
 
     if (confirmEmpty) {
+        val detail = buildList {
+            if (entries.isNotEmpty()) add("${entries.size} 个媒体")
+            if (noteEntries.isNotEmpty()) add("${noteEntries.size} 条笔记")
+        }.joinToString("和")
         ConfirmDialog(
             title = "清空回收站？",
-            message = "回收站中的 ${entries.size} 个媒体密文将被永久删除，无法恢复。",
+            message = "回收站中的$detail 的密文将被永久删除，无法恢复。",
             confirmText = "永久删除",
             danger = true,
             onConfirm = {
@@ -149,6 +161,62 @@ fun TrashScreen(
             },
             onDismiss = { confirmEmpty = false }
         )
+    }
+}
+
+@Composable
+private fun NoteTrashRow(
+    meta: NoteMeta,
+    onRestore: (NoteMeta) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = meta.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val parts = buildList {
+                    add("笔记")
+                    add("${meta.charCount} 字")
+                    add("移入于 ${SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(meta.deletedAt))}")
+                }
+                Text(
+                    text = parts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
+            TextButton(onClick = { onRestore(meta) }) { Text("恢复") }
+        }
     }
 }
 

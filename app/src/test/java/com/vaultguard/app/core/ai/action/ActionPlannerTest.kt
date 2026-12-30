@@ -204,7 +204,7 @@ class ActionPlannerTest {
         ToolRegistry(ToolRegistry.createDefault().all() + spec)
 
     private fun noteToolSpec(plannerVisible: Boolean = true) = ToolSpec(
-        name = "create_note",
+        name = "create_memo",
         description = "新建一条加密笔记（写操作，必须用户确认后执行）",
         domain = ToolDomain.NOTE,
         keywords = listOf("笔记", "记录"),
@@ -220,29 +220,29 @@ class ActionPlannerTest {
     @Test
     fun newPlannerVisibleWriteToolIsSpecDrivenNeedsConfirmAndAppearsInPrompt() = runTest {
         val registry = registryWith(noteToolSpec())
-        val llm = ScriptedLlm(ArrayDeque(listOf("create_note|title=会议记录|content=下周三复盘：带/斜杠的内容")))
+        val llm = ScriptedLlm(ArrayDeque(listOf("create_memo|title=会议记录|content=下周三复盘：带/斜杠的内容")))
         val planner = ActionPlanner(llm, registry = registry)
         val decision = planner.plan("帮我记一下周三复盘")
         assertTrue(decision is ActionDecision.Execute)
         val plan = (decision as ActionDecision.Execute).plan
-        assertEquals("create_note", plan.tool)
-        assertEquals(Intent.ofTool("create_note"), plan.intent)
+        assertEquals("create_memo", plan.tool)
+        assertEquals(Intent.ofTool("create_memo"), plan.intent)
         assertEquals("会议记录", plan.args.text("title"))
         assertEquals("下周三复盘：带/斜杠的内容", plan.args.text("content"))
         // 旧实现按 tool != "update_tags" 判只读，新写工具会被误判为免确认；现由 ToolSpec.needConfirm 决定
         assertTrue("新写工具必须要求确认", plan.needConfirm)
         val prompt = llm.prompts.single()
-        assertTrue("提示词应自动包含新工具", prompt.contains("create_note"))
+        assertTrue("提示词应自动包含新工具", prompt.contains("create_memo"))
         assertTrue(prompt.contains("新建一条加密笔记"))
     }
 
     @Test
     fun registeredButNonPlannerVisibleToolIsNotExecutedAndHiddenFromPrompt() = runTest {
         val registry = registryWith(noteToolSpec(plannerVisible = false))
-        val llm = ScriptedLlm(ArrayDeque(listOf("create_note|title=会议记录")))
+        val llm = ScriptedLlm(ArrayDeque(listOf("create_memo|title=会议记录")))
         val planner = ActionPlanner(llm, registry = registry)
         val decision = planner.plan("帮我记一下周三复盘")
         assertFalse(decision is ActionDecision.Execute)
-        assertFalse("未暴露给规划器的工具不应出现在提示词", llm.prompts.first().contains("create_note"))
+        assertFalse("未暴露给规划器的工具不应出现在提示词", llm.prompts.first().contains("create_memo"))
     }
 }

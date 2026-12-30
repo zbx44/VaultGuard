@@ -36,6 +36,7 @@ object ActionPrompts {
         appendLine("规则：")
         appendLine("- 用户问某个网站或条目的“密码、账号、账号密码、用户名”时，用 search_accounts，query 只保留名称，例如“文档中台密码”→ search_accounts|query=文档中台。")
         appendLine("- 找照片或视频用 search_media；打标签用 update_tags。")
+        appendLine("- 找笔记用 search_notes；用户说“记一下/帮我记/记一条笔记”用 create_note，正文保留用户原话。")
         appendLine("- 只输出一行，不要输出解释、不要用代码块。")
     }.trimEnd()
 
@@ -53,7 +54,10 @@ object ActionPrompts {
         return "- $signature ：${spec.description}"
     }
 
-    /** 4 个短示例：查条目密码、找照片、加标签、不支持意图 */
+    /**
+     * 5 个短示例（v1.11 起新增记笔记示例）：查条目密码、找照片、记笔记、加标签、不支持意图。
+     * 预算档位 fewShotCount=4 时展示前 4 个（含记笔记与加标签），记不住/拒绝类示例仍由 unknown 说明行兜底。
+     */
     val FEW_SHOT_EXAMPLES: List<String> = listOf(
         """示例1：
 用户：文档中台密码
@@ -62,14 +66,17 @@ object ActionPrompts {
 用户：找一下上周的身份证照片
 输出：search_media|mediaType=photo|query=身份证|timeRange=last_week""",
         """示例3：
+用户：帮我记一条笔记：周三复盘，下周三前完成排期调整
+输出：create_note|title=周三复盘|content=下周三前完成排期调整""",
+        """示例4：
 用户：给图片 m-1 加「旅行」标签
 输出：update_tags|mediaIds=m-1|add=旅行""",
-        """示例4：
+        """示例5：
 用户：帮我把这个月的工资转给房东
 输出：unknown"""
     )
 
-    /** 完整 few-shot（4 个示例） */
+    /** 完整 few-shot（5 个示例） */
     val FEW_SHOT: String = FEW_SHOT_EXAMPLES.joinToString("\n\n")
 
     /** 按本地 AI 预算取前 count 个示例；count<=0 表示不带示例 */

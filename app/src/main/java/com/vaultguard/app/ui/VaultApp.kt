@@ -79,6 +79,8 @@ import com.vaultguard.app.ui.media.TrashScreen
 import com.vaultguard.app.ui.media.VideoGalleryScreen
 import com.vaultguard.app.ui.media.VideoPickerScreen
 import com.vaultguard.app.ui.media.VideoPlayerScreen
+import com.vaultguard.app.ui.notes.NoteEditorScreen
+import com.vaultguard.app.ui.notes.NotesListScreen
 import com.vaultguard.app.ui.settings.AuditLogScreen
 import com.vaultguard.app.ui.settings.SettingsScreen
 import com.vaultguard.app.ui.theme.BrandColors
@@ -92,6 +94,8 @@ private sealed interface Route {
     data object Unlock : Route
     data object Home : Route
     data object List : Route
+    data object Notes : Route
+    data class NoteEditor(val id: String?) : Route
     data object Media : Route
     data object PickAlbum : Route
     data class MediaViewer(val index: Int) : Route
@@ -113,12 +117,13 @@ private sealed interface Route {
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
+    Route.List, Route.Notes, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
     Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
     Route.AuditLog -> Route.Settings
     is Route.MediaViewer, Route.Duplicates -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
     is Route.NoteViewer -> Route.Detail(itemId)
+    is Route.NoteEditor -> Route.Notes
     is Route.Detail, is Route.Editor -> Route.List
 }
 
@@ -126,6 +131,8 @@ private fun Route.title(): String = when (this) {
     Route.Unlock -> "私语"
     Route.Home -> "私语"
     Route.List -> "个人信息"
+    Route.Notes -> "笔记"
+    is Route.NoteEditor -> if (id == null) "新建笔记" else "编辑笔记"
     Route.Media -> "加密相册"
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
@@ -272,13 +279,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         }
                     },
                     actions = {
-                        if (route == Route.Home || route == Route.List) {
+                        if (route == Route.Home || route == Route.List || route == Route.Notes) {
                             IconButton(onClick = { route = Route.Settings }) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "设置")
                             }
                         }
                         // 主页与列表页的立即锁定都放在顶栏，避免悬浮按钮遮挡聊天输入框/发送按钮
-                        if (route == Route.Home || route == Route.List) {
+                        if (route == Route.Home || route == Route.List || route == Route.Notes) {
                             IconButton(onClick = { viewModel.lock() }) {
                                 Icon(Icons.Rounded.Lock, contentDescription = "立即锁定")
                             }
@@ -298,6 +305,15 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增条目")
+                }
+                Route.Notes -> FloatingActionButton(
+                    onClick = { route = Route.NoteEditor(null) },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "新建笔记")
                 }
                 else -> Unit
             }
@@ -352,6 +368,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         }
                     },
                     onOpenItems = { route = Route.List },
+                    onOpenNotes = { route = Route.Notes },
+                    onOpenNote = { id -> route = Route.NoteEditor(id) },
                     onOpenMediaGallery = { route = Route.Media },
                     onOpenVideos = { route = Route.Video },
                     onOpenTrash = { route = Route.Trash },
@@ -381,6 +399,25 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     items = state.items,
                     onOpenItem = { id -> route = Route.Detail(id) },
                     onAddItem = { route = Route.Editor(null) }
+                )
+
+                Route.Notes -> NotesListScreen(
+                    notes = state.notes,
+                    busy = state.busy,
+                    onOpen = { id -> route = Route.NoteEditor(id) },
+                    onDelete = { meta -> viewModel.deleteNote(meta.id) },
+                    onSearch = { query -> viewModel.searchNotesForUi(query) }
+                )
+
+                is Route.NoteEditor -> NoteEditorScreen(
+                    noteId = current.id,
+                    busy = state.busy,
+                    loadNote = { id -> viewModel.loadNoteForEdit(id) },
+                    onSave = { id, title, content, tags ->
+                        viewModel.saveNote(id, title, content, tags) { route = Route.Notes }
+                    },
+                    onDelete = { id -> viewModel.deleteNote(id) { route = Route.Notes } },
+                    onBack = { route = Route.Notes }
                 )
 
                 Route.Media -> MediaGalleryScreen(
@@ -577,7 +614,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         }
                     },
                     onRestore = { entry -> viewModel.restoreTrashEntry(entry) },
-                    onEmpty = { viewModel.emptyTrash() }
+                    onEmpty = { viewModel.emptyTrash() },
+                    noteEntries = state.noteTrash,
+                    onRestoreNote = { meta -> viewModel.restoreNote(meta) }
                 )
 
                 Route.UcImport -> UcImportScreen(
