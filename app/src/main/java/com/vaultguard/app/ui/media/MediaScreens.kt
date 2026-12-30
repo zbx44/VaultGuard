@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,7 +49,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,10 +92,13 @@ fun MediaGalleryScreen(
     onScanDuplicates: () -> Unit,
     onAnalyzeAll: (Boolean) -> Unit,
     onOrganize: () -> Unit,
-    aiAvailable: Boolean = true
+    aiAvailable: Boolean = true,
+    photoVerticalSwipe: Boolean = true,
+    onPhotoVerticalSwipeChange: (Boolean) -> Unit = {}
 ) {
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
     var pendingReanalyze by remember { mutableStateOf(false) }
+    var showAlbumSettings by remember { mutableStateOf(false) }
     val allAnalyzed = entries.isNotEmpty() && entries.all { it.aiCaption.isNotBlank() }
 
     Column(Modifier.fillMaxSize()) {
@@ -129,6 +136,18 @@ fun MediaGalleryScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                     PillBadge(text = "${entries.size} 张")
+                    Spacer(Modifier.width(2.dp))
+                    IconButton(
+                        onClick = { showAlbumSettings = true },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "相册设置",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
                 AppButton(
                     text = "选择相册图片加密",
@@ -235,6 +254,40 @@ fun MediaGalleryScreen(
             onDismiss = { pendingReanalyze = false }
         )
     }
+
+    if (showAlbumSettings) {
+        AlertDialog(
+            onDismissRequest = { showAlbumSettings = false },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("相册设置", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "上下滑动切换照片",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "打开照片后上下滑动查看上一张/下一张；关闭后改为左右滑动。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = photoVerticalSwipe,
+                        onCheckedChange = onPhotoVerticalSwipeChange
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAlbumSettings = false }) { Text("完成") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -289,8 +342,9 @@ fun MediaViewerScreen(
     loadImage: suspend (String) -> ImageBitmap?,
     onDownload: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
-    onToggleDirection: (Boolean) -> Unit,
-    vertical: Boolean
+    onAnalyze: (MediaEntry) -> Unit,
+    vertical: Boolean = true,
+    aiAvailable: Boolean = true
 ) {
     if (entries.isEmpty()) return
     val start = initialIndex.coerceIn(0, entries.lastIndex)
@@ -366,21 +420,40 @@ fun MediaViewerScreen(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "尚未做 AI 分析，点击下方「AI 分析」可识别画面内容",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.55f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
-                        onClick = { onToggleDirection(!vertical) },
+                        onClick = { onAnalyze(current) },
+                        enabled = !busy && aiAvailable,
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color(0xFF9AD1FF).copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFF9AD1FF),
+                            disabledContentColor = Color(0xFF9AD1FF).copy(alpha = 0.4f)
+                        ),
                         contentPadding = PaddingValues(horizontal = 4.dp)
                     ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (vertical) "改为左右滑动" else "改为上下滑动",
+                            text = if (!aiAvailable) "AI 不可用" else "AI 分析",
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             softWrap = false

@@ -19,10 +19,16 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_VIDEO_AUTO_INDEX, true)
         set(value) = prefs.edit().putBoolean(KEY_VIDEO_AUTO_INDEX, value).apply()
 
+    /** 相册查看照片时是否上下滑动切换（默认开启；关闭后为左右滑动），在「相册设置」中修改 */
+    var photoVerticalSwipe: Boolean
+        get() = prefs.getBoolean(KEY_PHOTO_VERTICAL_SWIPE, true)
+        set(value) = prefs.edit().putBoolean(KEY_PHOTO_VERTICAL_SWIPE, value).apply()
+
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_seconds"
         private const val KEY_CLIPBOARD = "clipboard_clear_seconds"
         private const val KEY_VIDEO_AUTO_INDEX = "video_auto_index"
+        private const val KEY_PHOTO_VERTICAL_SWIPE = "photo_vertical_swipe"
         val AUTO_LOCK_OPTIONS = listOf(0, 30, 60, 300, 900)
         val CLIPBOARD_OPTIONS = listOf(15, 30, 60, 0)
     }

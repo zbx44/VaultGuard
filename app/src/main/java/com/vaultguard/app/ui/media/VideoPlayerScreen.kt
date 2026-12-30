@@ -2,6 +2,7 @@ package com.vaultguard.app.ui.media
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,19 +55,18 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.vaultguard.app.core.ai.video.VideoSegmentIndex
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.MediaSource
-
-/** 可选播放倍速：支持 5 倍速，满足快速浏览长视频的需求 */
-private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 5f)
-
-private fun formatPlaybackSpeed(speed: Float): String =
-    if (speed == speed.toInt().toFloat()) "${speed.toInt()}×" else "${speed}×"
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * 应用内加密视频播放页：
  *  - ExoPlayer 通过 VideoDataSource 直接读取分块密文并按需解密，不产生明文临时文件；
  *  - 支持播放/暂停、拖动进度、时间显示（PlayerView 内置控制条）、0.5×～5× 倍速（含 5 倍速）与全屏横屏；
+ *  - 右下角设置（替换系统控制条默认齿轮）提供倍速选择与「查看 AI 分析」，以时间轴卡片展示每 60 秒
+ *    抽帧得到的画面描述与标签，点击时间点可 seek 到对应位置；
  *  - 切到后台自动暂停；离开页面或保险箱锁定时释放播放器、清空内存缓冲。
  */
 @UnstableApi
@@ -80,12 +81,23 @@ fun VideoPlayerScreen(
     onTrash: () -> Unit,
     onMessage: (String) -> Unit,
     /** 起始播放位置（毫秒）：从视频搜索结果/详情命中时间点跳转时 seek 到对应位置 */
-    startPositionMs: Long = 0L
+    startPositionMs: Long = 0L,
+    /** 该视频的加密 AI 索引内存视图（锁定时为空，自动随索引进度更新） */
+    videoIndex: VideoSegmentIndex? = null,
+    /** 本地 AI 当前是否可用（不可用时「开始 AI 分析」按钮禁用） */
+    aiAvailable: Boolean = true,
+    onStartIndex: () -> Unit = {},
+    onPauseIndex: () -> Unit = {},
+    onReindex: () -> Unit = {},
+    onApplySuggestions: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var playbackSpeed by rememberSaveable(entry.id) { mutableStateOf(1f) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
+    var settingsDialogOpen by remember(entry.id) { mutableStateOf(false) }
+    var aiAnalysisDialogOpen by remember(entry.id) { mutableStateOf(false) }
+    var currentPositionMs by remember(entry.id) { mutableLongStateOf(0L) }
     val exoPlayer = remember(entry.id) {
         ExoPlayer.Builder(context).build().apply {
             val source = ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -106,6 +118,21 @@ fun VideoPlayerScreen(
     // 倍速只影响播放速率（音调保持不变）；切换条目时重置回 1×
     LaunchedEffect(playbackSpeed, exoPlayer) {
         exoPlayer.setPlaybackSpeed(playbackSpeed)
+    }
+
+    // AI 分析弹窗打开时定期读取播放位置，用于高亮当前播放到的时间点片段
+    LaunchedEffect(aiAnalysisDialogOpen, exoPlayer) {
+        while (aiAnalysisDialogOpen) {
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            delay(500L)
+        }
+    }
+
+    // 点击右下角齿轮（替换 PlayerView 默认设置弹窗）打开自定义播放设置
+    fun bindSettingsButton(view: PlayerView) {
+        view.findViewById<View?>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener {
+            settingsDialogOpen = true
+        }
     }
 
     DisposableEffect(entry.id) {
@@ -164,9 +191,13 @@ fun VideoPlayerScreen(
                     keepScreenOn = true
                     setBackgroundColor(android.graphics.Color.BLACK)
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    bindSettingsButton(this)
                 }
             },
-            update = { view -> view.player = exoPlayer },
+            update = { view ->
+                view.player = exoPlayer
+                bindSettingsButton(view)
+            },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -270,5 +301,38 @@ fun VideoPlayerScreen(
                 )
             }
         }
+    }
+
+    if (settingsDialogOpen) {
+        VideoPlayerSettingsDialog(
+            playbackSpeed = playbackSpeed,
+            onSpeedChange = { speed ->
+                playbackSpeed = speed
+                exoPlayer.setPlaybackSpeed(speed)
+            },
+            index = videoIndex,
+            onOpenAiAnalysis = { aiAnalysisDialogOpen = true },
+            onDismiss = { settingsDialogOpen = false }
+        )
+    }
+
+    if (aiAnalysisDialogOpen) {
+        VideoAiAnalysisDialog(
+            entryName = entry.name,
+            index = videoIndex,
+            currentMs = currentPositionMs,
+            aiAvailable = aiAvailable,
+            onStart = onStartIndex,
+            onPause = onPauseIndex,
+            onReindex = onReindex,
+            onApplySuggestions = onApplySuggestions,
+            onSeek = { tMs ->
+                exoPlayer.seekTo(tMs.coerceAtLeast(0L))
+                exoPlayer.playWhenReady = true
+                aiAnalysisDialogOpen = false
+                onMessage("已跳转到 ${formatDuration(tMs)} 的画面")
+            },
+            onDismiss = { aiAnalysisDialogOpen = false }
+        )
     }
 }

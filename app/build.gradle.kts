@@ -25,8 +25,8 @@ android {
         applicationId = "com.vaultguard.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.9.7"
+        versionCode = 24
+        versionName = "1.9.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 仅保留实际使用的语言资源，裁掉 AndroidX 自带的几十种翻译
         resourceConfigurations += listOf("zh", "zh-rCN", "en")

@@ -92,7 +92,9 @@ data class VaultUiState(
     /** 视频 AI 索引状态（videoId → 加密索引的内存视图，锁定时清空） */
     val videoIndexes: Map<String, VideoSegmentIndex> = emptyMap(),
     /** 设置开关：导入视频后自动排队建立视频 AI 索引 */
-    val videoAutoIndex: Boolean = true
+    val videoAutoIndex: Boolean = true,
+    /** 相册设置：查看照片时上下滑动切换上一张/下一张（关闭后为左右滑动） */
+    val photoVerticalSwipe: Boolean = true
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -163,6 +165,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = llmStatus,
                     videoAutoIndex = repository.settings.videoAutoIndex,
+                    photoVerticalSwipe = repository.settings.photoVerticalSwipe,
                     aiProfile = if (checking) it.aiProfile else validProfile
                 )
             }
@@ -797,6 +800,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 相册设置：照片查看器的滑动方向（默认上下滑动；关闭后左右滑动） */
+    fun setPhotoVerticalSwipe(enabled: Boolean) {
+        repository.settings.photoVerticalSwipe = enabled
+        _uiState.update { it.copy(photoVerticalSwipe = enabled) }
+        showToast(if (enabled) "照片查看已改为上下滑动" else "照片查看已改为左右滑动")
+    }
+
+    /** 对单张相册图片执行本地 AI 分析（已有结果会覆盖更新，图片字节用完立即清零） */
+    fun analyzeGalleryImage(entry: MediaEntry) {
+        if (_uiState.value.busy) return
+        aiUnavailableMessage()?.let { showToast(it); return }
+        viewModelScope.launch {
+            if (!localLlm.status().installed) {
+                showToast("请先在「设置 → 本地 AI 模型」导入模型文件")
+                return@launch
+            }
+            _uiState.update { it.copy(busy = true, progressText = "正在 AI 分析这张图片（首次需加载模型）…") }
+            val outcome = runCatching { analyzeGalleryEntry(entry) }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            outcome.onSuccess {
+                refresh()
+                showToast("AI 分析完成，已更新这张图片的描述与标签")
+            }.onFailure {
+                showToast("AI 分析失败：${it.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /** 单张相册图片识别并写入加密索引（调用方负责 busy 状态） */
+    private suspend fun analyzeGalleryEntry(entry: MediaEntry) {
+        val bytes = repository.readMediaBytes(entry.id) ?: error("找不到这张图片或读取失败")
+        val raw = try {
+            localLlm.describeImage(bytes, AiPromptTemplates.GALLERY_INSTRUCTION)
+        } finally {
+            bytes.wipe()
+        }
+        val parsed = AiResultParser.parse(raw)
+        if (parsed.caption.isBlank() && parsed.tags.isEmpty()) error("模型没有给出有效结果，请重试")
+        repository.saveMediaAiResult(entry.id, parsed.caption, parsed.tags, parsed.category, LocalLlm.MODEL_LABEL)
+    }
+
     /**
      * 批量分析加密相册图片（逐张串行，失败继续下一张）：
      * - forceReanalyze = false：只分析还没有 AI 描述/标签的图片；
@@ -834,17 +878,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             "${index + 1}/${targets.size}…"
                     )
                 }
-                val ok = runCatching {
-                    val bytes = repository.readMediaBytes(entry.id) ?: error("读取失败")
-                    val raw = try {
-                        localLlm.describeImage(bytes, AiPromptTemplates.GALLERY_INSTRUCTION)
-                    } finally {
-                        bytes.wipe()
-                    }
-                    val parsed = AiResultParser.parse(raw)
-                    if (parsed.caption.isBlank() && parsed.tags.isEmpty()) error("无有效结果")
-                    repository.saveMediaAiResult(entry.id, parsed.caption, parsed.tags, parsed.category, LocalLlm.MODEL_LABEL)
-                }.isSuccess
+                val ok = runCatching { analyzeGalleryEntry(entry) }.isSuccess
                 if (ok) done++ else failed++
             }
             _uiState.update { it.copy(busy = false, progressText = null) }

@@ -155,7 +155,6 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     var pendingVideoTrash by remember { mutableStateOf<MediaEntry?>(null) }
     var albumTargetVideo by remember { mutableStateOf<MediaEntry?>(null) }
     var albumInput by remember { mutableStateOf("") }
-    var verticalPager by remember { mutableStateOf(false) }
     var pendingMediaDelete by remember { mutableStateOf<MediaEntry?>(null) }
     var pendingNoteDelete by remember { mutableStateOf<Pair<String, MediaEntry>?>(null) }
     var deleteIsVideo by remember { mutableStateOf(false) }
@@ -397,7 +396,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     },
                     onAnalyzeAll = { force -> viewModel.analyzeGalleryImages(force) },
                     onOrganize = { route = Route.OrganizeAlbum },
-                    aiAvailable = aiAvailable
+                    aiAvailable = aiAvailable,
+                    photoVerticalSwipe = state.photoVerticalSwipe,
+                    onPhotoVerticalSwipeChange = { viewModel.setPhotoVerticalSwipe(it) }
                 )
 
                 Route.OrganizeAlbum -> OrganizeAlbumScreen(
@@ -472,7 +473,13 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 albumTargetVideo = entry
                             },
                             onTrash = { pendingVideoTrash = entry },
-                            onMessage = { viewModel.showToast(it) }
+                            onMessage = { viewModel.showToast(it) },
+                            videoIndex = state.videoIndexes[entry.id],
+                            aiAvailable = aiAvailable,
+                            onStartIndex = { viewModel.startVideoIndex(entry) },
+                            onPauseIndex = { viewModel.pauseVideoIndex(entry.id) },
+                            onReindex = { viewModel.reindexVideo(entry) },
+                            onApplySuggestions = { viewModel.applyVideoTagSuggestions(entry.id) }
                         )
                     }
                 }
@@ -492,8 +499,9 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         }
                     },
                     onDelete = { pendingMediaDelete = it },
-                    onToggleDirection = { verticalPager = it },
-                    vertical = verticalPager
+                    onAnalyze = { entry -> viewModel.analyzeGalleryImage(entry) },
+                    vertical = state.photoVerticalSwipe,
+                    aiAvailable = aiAvailable
                 )
 
                 is Route.Detail -> {

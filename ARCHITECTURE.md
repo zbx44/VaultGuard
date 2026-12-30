@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.9.7（versionCode 23）
+> 版本基线：v1.9.8（versionCode 24）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -885,3 +885,11 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **检索**：`RepositoryVaultService.searchMedia` 对候选项读取索引（`readVideoSegmentIndex`，内存缓存）；文本命中 `mediaSearchText` 或视频片段命中 `VideoSegmentSearch.match` 任一成立即入结果，按“有片段命中优先 → 命中分降序 → addedAt 降序”排序后 `take(limit)`；`MediaSummary` 扩展字段带默认值（`matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`）；`VaultService.videoIndexHint()` 由 `RepositoryVaultService` 统计 QUEUED/RUNNING/PAUSED 返回「索引中，可先播放或稍后搜索」、无索引时返回手动建索引提示；`ToolRegistry.executeSearchMedia` 将 `matchedSegments[{tMs,timeSec,desc,tags}]` 与 `indexStatus/indexProcessed/indexTotal` 写入 `modelView`，文本追加 `（提示）`。
 - **UI**：`VaultApp` 的 `Route.VideoPlayer(id, startMs=0L)`；`VideoPlayerScreen(startPositionMs=0L)` 在创建 ExoPlayer 时/`LaunchedEffect` 中 `seekTo`；`ChatScreen` 的 `MediaCard/MediaCell` 展示 `命中时间点` 与 `索引中，可先播放或稍后搜索（N/M 帧）`，`onOpenMedia(item, tMs)` 上抛；`VideoGalleryScreen/VideoCard` 接收 `videoIndexes` 与五个索引回调，卡片渲染 `VideoIndexStatusRow` + `LinearProgressIndicator` + 操作文案；`SettingsStore.videoAutoIndex`（SharedPreferences `video_auto_index`，默认 true）与 `SettingsScreen`「视频 AI 索引」`Switch`；`VaultViewModel` 收集 `videoIndexManager.indexes` 到 `VaultUiState.videoIndexes`，`refresh()` 首次观察到解锁时调用 `onUnlocked()`，`lock()` 先 `onLocked()` 再 `repository.lock()`，`pickAndEncryptVideos`/`importUcVideos` 导入后 `enqueueAfterImport`。
 - **测试**：新增 `VideoIndexModelsTest`(10)、`VideoIndexerTest`(7)、`VideoIndexManagerTest`(8)、`VideoSearchToolTest`(3) 共 28 项；`FakeVaultService` 增加 `getVideoFrame/videoIndexHint` 注入点并改为 `open`。全部 178 项 JVM 单测通过（原 150 项无回归）；`assembleRelease` 成功，APK 为 versionCode 23 / versionName 1.9.7，权限清单未新增网络权限。
+
+### 14.9 单张照片 AI 分析、相册设置与播放器 AI 分析弹窗（v1.9.8）
+
+- **相册设置与滑动方向**：`SettingsStore.photoVerticalSwipe`（SharedPreferences `photo_vertical_swipe`，默认 true）→ `VaultUiState.photoVerticalSwipe` → `VaultApp` 传入 `MediaGalleryScreen(photoVerticalSwipe, onPhotoVerticalSwipeChange)` 与 `MediaViewerScreen(vertical)`；`VaultViewModel.setPhotoVerticalSwipe` 写入偏好并 toast；`MediaViewerScreen` 在 `vertical=true` 时用 `VerticalPager`、否则 `HorizontalPager`，原查看器底部方向按钮已移除；`MediaGalleryScreen` 标题行右侧齿轮 `IconButton` 打开 `AlertDialog`「相册设置」，内含「上下滑动切换照片」`Switch` 与说明。`NoteViewerScreen` 不变。
+- **单张照片分析**：`VaultViewModel.analyzeGalleryEntry(entry)` 抽取单张识别流程（`readMediaBytes → localLlm.describeImage(GALLERY_INSTRUCTION) → AiResultParser.parse → saveMediaAiResult`，`finally { bytes.wipe() }`），`analyzeGalleryImages(forceReanalyze)` 复用该函数；新增 `analyzeGalleryImage(entry)` 设置 busy/progressText 并在成功后 `refresh()`；`MediaViewerScreen` 新增 `onAnalyze` 与 `aiAvailable`，底部三按钮为「AI 分析 / 下载 / 删除」，未分析时显示引导文案。
+- **播放器自定义设置**：新增 `ui/media/VideoAiAnalysis.kt`：`PLAYBACK_SPEEDS`/`formatPlaybackSpeed` 从 `VideoPlayerScreen` 移至此处（internal）；`VideoPlayerSettingsDialog`（`Dialog + Surface`：倍速 `FilterChip` 行、`查看 AI 分析` 入口及摘要）；`VideoAiAnalysisDialog`（`Dialog + Surface(heightIn(max=600.dp))`：`EmptyVideoAnalysis` 或 `ColumnScope.VideoAnalysisContent`；`VideoSegmentRow` 时间点/描述/标签/播放中高亮；片段按 `tMs` 排序，`active = currentMs in [tMs, tMs + frameIntervalMs)`；`aiAvailable=false` 时禁用开始按钮并提示先做自检/导入模型）。
+- **播放器接线**：`VideoPlayerScreen` 新增参数 `videoIndex/aiAvailable/onStartIndex/onPauseIndex/onReindex/onApplySuggestions`；`AndroidView` 的 `factory`/`update` 中 `bindSettingsButton(view)` 通过 `view.findViewById<View?>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { settingsDialogOpen = true }` 替换 `PlayerControlView` 默认设置弹窗监听（`PlayerControlView` 仅在构造时绑定该监听，不会被可见性刷新覆盖）；`LaunchedEffect(aiAnalysisDialogOpen)` 每 500ms 更新 `currentPositionMs`；`onSeek` 调 `exoPlayer.seekTo(tMs)`、`playWhenReady = true`、关闭弹窗并 `onMessage("已跳转到 mm:ss 的画面")`；`VaultApp` 的 `Route.VideoPlayer` 分支传入 `state.videoIndexes[entry.id]`、`aiAvailable` 与四个索引操作（`startVideoIndex/pauseVideoIndex/reindexVideo/applyVideoTagSuggestions`）。
+- **测试与构建**：未新增 JVM 用例（本轮改动集中在 Compose UI 与设置存储）；原有 178 项单测全部通过；`assembleRelease` 成功，APK 为 versionCode 24 / versionName 1.9.8，权限清单未新增网络权限。

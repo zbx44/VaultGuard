@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.9.7（versionCode 23）
+> 当前版本：v1.9.8（versionCode 24）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-30。
 
@@ -150,6 +150,13 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.14 单张照片 AI 分析、上下滑动浏览与播放器内查看视频 AI 分析（v1.9.8）
+
+- **单张照片 AI 分析**：`VaultViewModel.analyzeGalleryImage(entry)` 只识别当前照片（`readMediaBytes → localLlm.describeImage(GALLERY_INSTRUCTION) → AiResultParser.parse → saveMediaAiResult` 覆盖写入，图片字节 `wipe()`）；`MediaViewerScreen` 底部按钮由「左右/上下切换、下载、删除」改为「AI 分析、下载、删除」三个按钮，AI 不可用时按钮显示「AI 不可用」并禁用；未分析时底部显示提示「尚未做 AI 分析，点击下方「AI 分析」可识别画面内容」，分析完成后页面底部的 AI 描述/分类/标签即时刷新。
+- **照片上下滑动与相册设置**：照片查看器默认使用 `VerticalPager`（上下滑动），`SettingsStore.photoVerticalSwipe`（SharedPreferences `photo_vertical_swipe`，默认 true）持久化偏好；查看器底部不再有方向切换按钮，改为相册页标题行右侧齿轮按钮打开「相册设置」弹窗，内含「上下滑动切换照片」`Switch`（关闭后 `MediaViewerScreen` 改用 `HorizontalPager`）；条目备注图片查看器（`NoteViewerScreen`）保持原有单列按钮布局不受影响。
+- **播放器设置与视频 AI 分析浏览**：`VideoPlayerScreen` 在 `PlayerView` 创建/更新时找到 `exo_settings` 按钮并替换点击监听，点击右下角齿轮打开 `VideoPlayerSettingsDialog`（倍速 chips + 「查看 AI 分析」入口，入口副标题显示索引进度/结果概况）；AI 分析弹窗 `VideoAiAnalysisDialog` 展示：状态与进度「已处理 N/M 帧」、每 60 秒 1 帧与片段/跳过统计、进行中进度条、暂停/继续/重新分析/重试操作、画面关键词（`videoTagSuggestions`）与「设为视频标签」、时间轴卡片列表（时间点、描述、标签、当前播放片段高亮「播放中」与「播放中」标记）；点击卡片调用 `exoPlayer.seekTo(tMs)` 并继续播放，通过 `onMessage` 提示「已跳转到 mm:ss 的画面」；未建立索引时展示说明与「开始 AI 分析」按钮（依据 `aiAvailable` 禁用并提示先完成自检/导入模型）；`VaultApp` 将 `state.videoIndexes[entry.id]` 与 `startVideoIndex/pauseVideoIndex/reindexVideo/applyVideoTagSuggestions` 传给播放页；播放期间每 500ms 读取一次 `exoPlayer.currentPosition` 用于高亮当前片段。
+- **约束保持**：未改动 SYV1 分块格式、主密码流程与 `llmcore`，未新增数据库/网络权限/大型依赖；播放器内展示的是既有 60 秒间隔索引的每帧 AI 结果（未改变抽帧间隔）。
 
 ### 2.6 明确不做 / 已取消的范围
 
