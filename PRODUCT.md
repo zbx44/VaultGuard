@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.12.0（versionCode 29）
+> 当前版本：v1.13.0（versionCode 30）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-30。
 
@@ -150,6 +150,19 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.20 本地 RAG（v1.13.0）
+
+本轮把「本地 RAG」做成一个只读工具：用户直接用自然语言问“我之前记过的内容”，由**纯 Kotlin 混合检索**召回片段，再交给本地 0.8B 模型基于片段回答并附来源卡片。不新增资产域、不新增持久化文件、不新增权限、不修改 llmcore；所有资料只在内存中临时组织，不落盘、锁定即释放。
+
+- **语料组装**（`core/rag/KnowledgeDoc.kt`）：`KnowledgeKind { NOTE, FILE, ACCOUNT, MEDIA }` 与 `KnowledgeDoc(id, kind, refId, title, text, tags, updatedAt, folder, chunkIndex)`；`KnowledgeCorpus.build(items, notes, files, media, videoIndexes)` 逐类过滤回收站（以及备注图、SECURE_NOTE）后组装。笔记按 240 字切块、重叠 40 字，最多 8 块（窗口在换行 / 句号 / 分号 / 逗号处尽量断开，单篇最多 2000 字进入语料）；文件只索引文件名 + 虚拟文件夹 + 类型标签（不读取密文内容）；账号只索引非敏感字段（类型、用户名、网址、备注、开户行、支行、持卡人、姓名、归属、OTP 发行方与账户、非 SECRET 自定义字段、卡号后四位），**密码 / 完整卡号 / 证件号 / OTP 密钥 / SECRET 字段绝不进入语料**；媒体索引名称 / 相册 / AI 描述 / 类别 / 标签 / 视频片段文本（每帧描述最多 60 字、最多 20 段、总长 1200 字）。
+- **混合检索 R1**（`core/rag/LocalRag.kt`）：不联网、不调用模型、无 Android 依赖。分词沿用笔记域口径（中文单字 + 相邻双字、英文 / 数字小写单词；查询含双字 / 单词时只用权重 2 词元匹配）；三路信号 = BM25（正文 tf 饱和 + 长度归一，k1=1.2 / b=0.75；标题命中权重 ×2、标签命中 ×0.6；同一查询词元最多按 2 次计权）+ 字符 bigram Dice（去掉空白与标点后的相邻字符对；Dice ≥ 0.30 的文档即使 BM25 未命中也会进入候选，对错别字 / 词序变化更宽容）+ 查询覆盖度；最终分 `0.65 × 归一化 BM25 + 0.25 × 字符 Dice + 0.10 × 覆盖度`；排序分数降序 → updatedAt 降序 → doc.id 升序；同一 refId 最多 2 个片段，片段摘录用 `NoteFulltext.snippet`（100 字）。
+- **回答生成**（`core/rag/RagPrompts.kt`）：`RagAnswerer` 为可注入的生成入口（测试替换 fake；生产在 `AppContainer` 中调用 `localLlm.generateText`）。提示词只含规则 + 最多 5 条片段（每条标题 24 字、片段 110 字，总量 ≤1400 字）+ 问题，规则要求“只根据下面资料用中文回答，不超过 60 字；资料里没有就回答资料里没有提到；不要编造，不要输出资料编号”。生成 token 上限 = 当前预算 `maxTokens + 32` 并夹在 64~160（HIGH 128 / MEDIUM 112 / LOW 96）；模型抛错 / 不可用 / 输出为空时降级为摘录式回答 `根据资料：…`；`cleanAnswer` 去掉代码围栏与“回答：/答:/答案:/output:”前缀、控制字符并压缩空白，截断到 200 字。
+- **工具链**：`VaultService` 新增 `knowledgeDocs(): List<KnowledgeDoc>`（默认空实现）与 `RagSource(kind, refId, title, snippet, folder, updatedAt)`；`RepositoryVaultService` 用现有仓储方法取有效笔记（`noteMetas` → `noteByIds`）、文件（`fileMetas`）、账号（`items`）、媒体（`searchableMedia().filterNot { isTrashed }`）及视频片段索引，再调用 `KnowledgeCorpus.build`。`ToolRegistry` 新增 `TOOL_ASK_VAULT = "ask_vault"`、`normalizeAskVaultArgs`（question 去空白 ≤120 字、limit 1~10 默认 5）、`RAG` 域只读 `ToolSpec`（`question` / `limit`，`plannerVisible`，`needConfirm=false`）、`executeAskVault`：无资料 / 无命中时直接给中文提示且不调用模型，`modelView` 只含 tool / found / answered / sources(kind,title)，不回传片段正文；`ToolRegistry.createDefault(ragAnswerer)` 支持注入回答器（默认 null → 摘录模式）。`ResultCardData` 新增 `Rag(answer, sources)`。
+- **提示词与规划**：`ActionPrompts` 新增规则“问‘我之前记过/写过什么、笔记或资料里怎么说’用 ask_vault，question 写核心问题（去掉‘我之前记的’等词）”；`FEW_SHOT_EXAMPLES` 调整为 7 条：账号、照片、记笔记、**问资料（示例 4：`我之前记的报销流程是什么 → ask_vault|question=报销流程`）**、找文件（顺延到示例 5）、加标签、unknown；HIGH 仍取前 4 条（含问资料与记笔记）、MEDIUM 前 2 条、LOW 前 1 条，`ActionPlannerBudgetTest` 断言保持通过；`ActionModels.Intent` 新增 `ASK_VAULT`；`ActionPlanner` 未知工具与低置信度追问补充“问资料”话术；`RulePlanner` 不接管问资料请求。
+- **UI**：`ChatScreen` 新增 `RagCard`（“根据资料回答” + 回答文本 + 来源列表）与 `RagSourceRow`：来源按类型显示标签与片段，笔记点击打开笔记编辑页、文件跳到所在文件夹、账号打开条目详情、媒体仅展示；欢迎语补充“根据你记过的资料回答问题”；`AppContainer` 把 `aiRuntime` 前移并注入 `ragAnswerer`。
+- **测试与构建**：新增 `core/rag/LocalRagTest.kt`（13 项：中英数混合分词与标点忽略、字符 bigram、中文关键词排序与片段、标题命中优于正文、标签命中召回、英文大小写不敏感与半词不命中、字符通道召回换位拼写、无关查询不召回、单字退回 unigram、每对象片段上限与 limit 夹取、同分排序、空输入与超长查询、空正文仅标题召回）、`KnowledgeCorpusTest.kt`（8 项：长笔记分块与重叠、句边界断开、空正文与无标题、文件类型/文件夹与根目录、账号敏感字段绝不进入语料、各类型标题回退与安全笔记跳过、媒体描述/标签/视频片段文本、回收站/备注图跳过与超长截断）、`RagPromptsTest.kt`（5 项：提示词规则与最多 5 条资料、单条资料截断、摘录降级、`cleanAnswer` 前缀/围栏/控制符/截断、问题清洗）、`core/ai/tools/RagToolsTest.kt`（8 项：回答与卡片/提示词/modelView、来源去重与多类型、回答器异常或空白降级、无命中与空语料不调模型、全部非法参数不触碰存储、limit 与默认 5、紧凑指令解析/路径样值拒绝/规划器只读执行、spec 指南与 7 条示例裁剪）；`FakeVaultService` 新增 `knowledgeDocs` 语料与调用计数；`ToolRegistryTest` 更新为 15 个工具全集 / 12 个 `plannerVisible` 并断言 RAG 域属性；JVM 单测 **286/286** 通过；`assembleRelease` 成功，APK 为 versionCode 30 / versionName 1.13.0（13,735,095 字节，SHA-256 `ab26fb9c3f2b6c3f9f892a7ab7dfa1b14d1c0177f1f488b342dc07f12b44c1b0`），权限清单无新增（无网络依赖）。
+- **未做 / 下一版**：两阶段路由与低风险免确认（v1.14.0，默认关闭）；本轮未真机验证本地 0.8B 模型对 `ask_vault` 的规划与回答质量（需实机测试实际话术与耗时）。
 
 ### 2.19 加密文件域（v1.12.0）
 

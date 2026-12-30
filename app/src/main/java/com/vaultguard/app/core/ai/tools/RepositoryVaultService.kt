@@ -8,6 +8,8 @@ import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.model.VaultItem
+import com.vaultguard.app.core.rag.KnowledgeCorpus
+import com.vaultguard.app.core.rag.KnowledgeDoc
 import com.vaultguard.app.core.storage.VaultRepository
 import java.util.Calendar
 
@@ -237,6 +239,26 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
         addedAt = addedAt,
         updatedAt = updatedAt
     )
+
+    // ---------------- 本地 RAG（v1.13）：只通过仓储读取，语料不含密码等敏感字段 ----------------
+
+    override suspend fun knowledgeDocs(): List<KnowledgeDoc> {
+        val notes = repository.noteByIds(repository.noteMetas().map { it.id })
+        val files = repository.fileMetas()
+        val media = repository.searchableMedia().filterNot { it.isTrashed }
+        val videoIndexes = HashMap<String, VideoSegmentIndex>()
+        for (entry in media) {
+            if (!entry.isVideo) continue
+            runCatching { repository.readVideoSegmentIndex(entry.id) }.getOrNull()?.let { videoIndexes[entry.id] = it }
+        }
+        return KnowledgeCorpus.build(
+            items = repository.items(),
+            notes = notes,
+            files = files,
+            media = media,
+            videoIndexes = videoIndexes
+        )
+    }
 
     private suspend fun allowedIds(): Set<String> = repository.searchableMedia().map { it.id }.toSet()
 

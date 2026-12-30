@@ -33,7 +33,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
@@ -52,6 +54,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,10 +93,12 @@ import com.vaultguard.app.core.ai.tools.FileSummary
 import com.vaultguard.app.core.ai.tools.MediaSummary
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.tools.PendingAction
+import com.vaultguard.app.core.ai.tools.RagSource
 import com.vaultguard.app.core.ai.tools.ResultCardData
 import com.vaultguard.app.core.ai.video.VideoIndexStatus
 import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.model.MediaSource
+import com.vaultguard.app.core.rag.KnowledgeKind
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.IconTile
@@ -264,7 +269,7 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "我可以在不联网的前提下帮你找账号、找笔记、找文件、找照片/视频，也能记笔记、识别照片并保存为个人信息条目。" +
+                                text = "我可以在不联网的前提下帮你找账号、找笔记、找文件、找照片/视频，也能根据你记过的资料回答问题、记笔记、识别照片并保存为个人信息条目。" +
                                     "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -592,6 +597,13 @@ private fun MessageItem(
                 is ResultCardData.Accounts -> AccountsCard(card.accounts, onCopy, onOpenItem)
                 is ResultCardData.Notes -> NotesCard(card.notes, onOpenNote)
                 is ResultCardData.Files -> FilesCard(card.files, onOpenFile)
+                is ResultCardData.Rag -> RagCard(
+                    answer = card.answer,
+                    sources = card.sources,
+                    onOpenNote = onOpenNote,
+                    onOpenItem = onOpenItem,
+                    onOpenFile = onOpenFile
+                )
                 is ResultCardData.Media -> MediaCard(
                     items = card.items,
                     loadPhoto = loadPhoto,
@@ -834,6 +846,117 @@ private fun FilesCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RagCard(
+    answer: String,
+    sources: List<RagSource>,
+    onOpenNote: (String) -> Unit,
+    onOpenItem: (String) -> Unit,
+    onOpenFile: (FileSummary) -> Unit
+) {
+    if (answer.isBlank()) return
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(
+                    icon = Icons.Rounded.AutoAwesome,
+                    size = 34.dp,
+                    iconSize = 18.dp,
+                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "根据资料回答",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "来自你的笔记、文件、账号备注与照片/视频描述",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (sources.isNotEmpty()) PillBadge(text = "${sources.size} 条来源")
+            }
+            Text(
+                text = answer,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (sources.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                sources.forEach { source ->
+                    RagSourceRow(source, onOpenNote, onOpenItem, onOpenFile)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RagSourceRow(
+    source: RagSource,
+    onOpenNote: (String) -> Unit,
+    onOpenItem: (String) -> Unit,
+    onOpenFile: (FileSummary) -> Unit
+) {
+    val open: (() -> Unit)? = when (source.kind) {
+        KnowledgeKind.NOTE -> { { onOpenNote(source.refId) } }
+        KnowledgeKind.FILE -> {
+            {
+                onOpenFile(FileSummary(id = source.refId, name = source.title, folder = source.folder))
+            }
+        }
+        KnowledgeKind.ACCOUNT -> { { onOpenItem(source.refId) } }
+        KnowledgeKind.MEDIA -> null
+    }
+    val base = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+    Column(
+        modifier = (if (open != null) base.clickable { open() } else base).padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PillBadge(text = source.kind.label)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = source.title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (open != null) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "打开来源",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (source.snippet.isNotBlank()) {
+            Text(
+                text = source.snippet,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

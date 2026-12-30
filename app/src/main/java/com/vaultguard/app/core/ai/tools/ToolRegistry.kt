@@ -6,6 +6,11 @@ import com.vaultguard.app.core.ai.action.RulePlanner
 import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.note.NoteFulltext
+import com.vaultguard.app.core.rag.LocalRag
+import com.vaultguard.app.core.rag.RagAnswerer
+import com.vaultguard.app.core.rag.RagHit
+import com.vaultguard.app.core.rag.RagPrompts
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -53,6 +58,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 TOOL_RENAME_FILE -> normalizeRenameFileArgs(args)
                 TOOL_MOVE_FILE -> normalizeMoveFileArgs(args)
                 TOOL_DELETE_FILE -> normalizeDeleteFileArgs(args)
+                TOOL_ASK_VAULT -> normalizeAskVaultArgs(args)
                 else -> normalizeGenericArgs(spec, args)
             }
             spec.validateArgs?.invoke(normalized)?.let { return ToolValidation.Invalid(it) }
@@ -206,6 +212,19 @@ class ToolRegistry(specs: List<ToolSpec>) {
         return args.withValue("fileIds", ArgValue.Items(ids))
     }
 
+    /** 本地 RAG 提问：question 去掉首尾空白并限制长度，limit 默认 5（最多 10 条来源） */
+    private fun normalizeAskVaultArgs(args: ActionArgs): ActionArgs {
+        val question = args.text("question")?.trim().orEmpty()
+        require(question.isNotEmpty()) { "question 不能为空" }
+        require(question.length <= RagPrompts.MAX_QUESTION) { "question 不能超过 ${RagPrompts.MAX_QUESTION} 字" }
+        require(args.limit == null || args.limit in 1..LocalRag.MAX_LIMIT) {
+            "limit 必须在 1..${LocalRag.MAX_LIMIT} 之间"
+        }
+        return args
+            .withValue("question", ArgValue.Text(question))
+            .withValue("limit", ArgValue.Number(args.limit ?: LocalRag.DEFAULT_LIMIT))
+    }
+
     /** 新增个人信息条目：只接受从图片识别得到的字段，校验范围并补全默认标题 */
     private fun normalizeCreateAccountArgs(args: ActionArgs): ActionArgs {
         val type = when (args.itemType?.trim()?.lowercase().orEmpty().ifEmpty { "password" }) {
@@ -289,6 +308,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         const val TOOL_RENAME_FILE = "rename_file"
         const val TOOL_MOVE_FILE = "move_file"
         const val TOOL_DELETE_FILE = "delete_file"
+        const val TOOL_ASK_VAULT = "ask_vault"
 
         /** 通用参数校验默认值（与 ActionPlanParser 保持一致） */
         private const val DEFAULT_ARG_MAX_LENGTH = 60
@@ -300,7 +320,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
         private val TIME_RANGES = setOf("today", "last_week", "last_month", "last_year", "all")
         private val ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,64}")
 
-        fun createDefault(): ToolRegistry = ToolRegistry(
+        fun createDefault(ragAnswerer: RagAnswerer? = null): ToolRegistry = ToolRegistry(
             listOf(
                 ToolSpec(
                     name = TOOL_SEARCH_ACCOUNTS,
@@ -592,6 +612,24 @@ class ToolRegistry(specs: List<ToolSpec>) {
                         "把 ${targets.size} 个文件移入回收站（可恢复）：${formatTargets(targets)}"
                     },
                     execute = { args, service -> executeDeleteFile(args, service) }
+                ),
+                // ---------------- 本地 RAG（v1.13）：ask_vault（只读；混合检索 + 本地模型基于资料回答） ----------------
+                ToolSpec(
+                    name = TOOL_ASK_VAULT,
+                    description = "根据笔记、文件、账号备注与照片/视频描述等本地资料回答问题（只读；只依据检索到的资料，不编造）",
+                    domain = ToolDomain.RAG,
+                    keywords = listOf("资料", "记过", "笔记里", "之前说", "ask", "rag"),
+                    argSchema = mapOf(
+                        "question" to ArgType.STRING,
+                        "limit" to ArgType.INT
+                    ),
+                    readOnly = true,
+                    needConfirm = false,
+                    guide = "- ask_vault|question=问题 ：问保险箱里记过的内容（笔记/文件/账号备注/照片描述），question 写核心问题",
+                    argMaxLengths = mapOf("question" to RagPrompts.MAX_QUESTION),
+                    argIntRanges = mapOf("limit" to 1..LocalRag.MAX_LIMIT),
+                    requiredArgs = listOf("question"),
+                    execute = { args, service -> executeAskVault(args, service, ragAnswerer) }
                 ),
                 // 以下两个工具只由结果卡/确认卡触发，不在规划阶段暴露给模型
                 ToolSpec(
@@ -1058,6 +1096,80 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 modelView = modelView,
                 card = ResultCardData.WriteDone(summary, listOf(updated.id), 1),
                 text = summary
+            )
+        }
+
+        private suspend fun executeAskVault(
+            args: ActionArgs,
+            service: VaultService,
+            answerer: RagAnswerer?
+        ): ToolExecution {
+            val question = args.text("question").orEmpty().trim()
+            val limit = (args.number("limit") ?: LocalRag.DEFAULT_LIMIT).coerceIn(1, LocalRag.MAX_LIMIT)
+            val docs = service.knowledgeDocs()
+            if (docs.isEmpty()) {
+                return ToolExecution(
+                    modelView = buildJsonObject {
+                        put("tool", TOOL_ASK_VAULT)
+                        put("found", 0)
+                        put("reason", "empty_corpus")
+                    }.toString(),
+                    card = null,
+                    text = "保险箱里还没有可用于回答的资料（笔记、文件、账号备注或照片/视频描述）。"
+                )
+            }
+            val hits = LocalRag.search(LocalRag.build(docs), question, limit)
+            if (hits.isEmpty()) {
+                return ToolExecution(
+                    modelView = buildJsonObject {
+                        put("tool", TOOL_ASK_VAULT)
+                        put("found", 0)
+                    }.toString(),
+                    card = null,
+                    text = "没有在笔记、文件、账号备注或照片/视频描述里找到相关资料。可以换个说法，或直接到对应入口查看。"
+                )
+            }
+            val generated = answerer?.let { engine ->
+                val prompt = RagPrompts.buildAnswerPrompt(question, hits)
+                val raw = try {
+                    engine.answer(prompt)
+                } catch (t: Throwable) {
+                    if (t is CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) throw t
+                    null
+                }
+                raw?.let { RagPrompts.cleanAnswer(it) }?.takeIf { it.isNotEmpty() }
+            }
+            val answer = generated ?: RagPrompts.fallbackAnswer(hits)
+            // 同一个原对象的多个片段在来源卡片里只展示一次（分数最高的在前）
+            val sources = hits
+                .distinctBy { it.doc.kind to it.doc.refId }
+                .map { hit ->
+                    RagSource(
+                        kind = hit.doc.kind,
+                        refId = hit.doc.refId,
+                        title = hit.doc.title,
+                        snippet = hit.snippet,
+                        folder = hit.doc.folder,
+                        updatedAt = hit.doc.updatedAt
+                    )
+                }
+            val modelView = buildJsonObject {
+                put("tool", TOOL_ASK_VAULT)
+                put("found", hits.size)
+                put("answered", generated != null)
+                putJsonArray("sources") {
+                    hits.distinctBy { it.doc.kind to it.doc.refId }.forEach { hit ->
+                        addJsonObject {
+                            put("kind", hit.doc.kind.label)
+                            put("title", hit.doc.title)
+                        }
+                    }
+                }
+            }.toString()
+            return ToolExecution(
+                modelView = modelView,
+                card = ResultCardData.Rag(answer = answer, sources = sources),
+                text = answer
             )
         }
 

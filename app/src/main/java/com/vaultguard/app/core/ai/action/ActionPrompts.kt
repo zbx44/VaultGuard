@@ -38,6 +38,7 @@ object ActionPrompts {
         appendLine("- 找照片或视频用 search_media；打标签用 update_tags。")
         appendLine("- 找笔记用 search_notes；用户说“记一下/帮我记/记一条笔记”用 create_note，正文保留用户原话。")
         appendLine("- 找文件用 search_files；文件改名用 rename_file，移动到别的文件夹用 move_file；文件卡片里的 ID 可以直接用。")
+        appendLine("- 问“我之前记过/写过什么、笔记或资料里怎么说”用 ask_vault，question 写核心问题（去掉“我之前记的”等词）。")
         appendLine("- 只输出一行，不要输出解释、不要用代码块。")
     }.trimEnd()
 
@@ -56,8 +57,9 @@ object ActionPrompts {
     }
 
     /**
-     * 6 个短示例（v1.12 起新增找文件示例）：查条目密码、找照片、记笔记、找文件、加标签、不支持意图。
-     * 预算档位 fewShotCount=4 时展示前 4 个（含记笔记与找文件）；拒绝类示例仍由 unknown 说明行兜底。
+     * 7 个短示例（v1.13 起第 4 条改为本地 RAG 提问，找文件顺延到第 5 条）：
+     * 查条目密码、找照片、记笔记、问资料、找文件、加标签、不支持意图。
+     * 预算档位 fewShotCount=4 时展示前 4 个（含记笔记与问资料）；MEDIUM 取前 2 个、LOW 取第 1 个，预算断言不变。
      */
     val FEW_SHOT_EXAMPLES: List<String> = listOf(
         """示例1：
@@ -70,17 +72,20 @@ object ActionPrompts {
 用户：帮我记一条笔记：周三复盘，下周三前完成排期调整
 输出：create_note|title=周三复盘|content=下周三前完成排期调整""",
         """示例4：
+用户：我之前记的报销流程是什么
+输出：ask_vault|question=报销流程""",
+        """示例5：
 用户：找一下预算表的文件
 输出：search_files|query=预算""",
-        """示例5：
+        """示例6：
 用户：给图片 m-1 加「旅行」标签
 输出：update_tags|mediaIds=m-1|add=旅行""",
-        """示例6：
+        """示例7：
 用户：帮我把这个月的工资转给房东
 输出：unknown"""
     )
 
-    /** 完整 few-shot（6 个示例） */
+    /** 完整 few-shot（7 个示例） */
     val FEW_SHOT: String = FEW_SHOT_EXAMPLES.joinToString("\n\n")
 
     /** 按本地 AI 预算取前 count 个示例；count<=0 表示不带示例 */

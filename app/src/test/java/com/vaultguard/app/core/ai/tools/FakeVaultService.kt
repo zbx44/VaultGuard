@@ -5,6 +5,7 @@ import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.ItemType
 import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.note.NoteFulltext
+import com.vaultguard.app.core.rag.KnowledgeDoc
 
 /** 测试用内存 VaultService：不依赖 Android / 真实存储，记录调用并支持基本筛选 */
 open class FakeVaultService : VaultService {
@@ -317,4 +318,15 @@ open class FakeVaultService : VaultService {
     }
 
     private fun FileMeta.toCard(): FileCard = FileCard(id, name, folder, mime, size, addedAt, updatedAt)
+
+    // ---------------- 本地 RAG（v1.13） ----------------
+
+    /** 测试设定知识语料；knowledgeDocsCalls 记录工具是否真的取过语料 */
+    val knowledgeDocs = mutableListOf<KnowledgeDoc>()
+    var knowledgeDocsCalls = 0
+
+    override suspend fun knowledgeDocs(): List<KnowledgeDoc> {
+        knowledgeDocsCalls++
+        return knowledgeDocs.toList()
+    }
 }

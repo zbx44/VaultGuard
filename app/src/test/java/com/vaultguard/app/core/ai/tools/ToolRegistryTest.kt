@@ -28,7 +28,8 @@ class ToolRegistryTest {
             setOf(
                 "search_accounts", "search_media", "update_tags", "add_to_album", "trash_media", "create_account",
                 "search_notes", "create_note", "update_note", "delete_note",
-                "search_files", "rename_file", "move_file", "delete_file"
+                "search_files", "rename_file", "move_file", "delete_file",
+                "ask_vault"
             ),
             registry.all().map { it.name }.toSet()
         )
@@ -36,7 +37,8 @@ class ToolRegistryTest {
             setOf(
                 "search_accounts", "search_media", "update_tags",
                 "search_notes", "create_note", "update_note", "delete_note",
-                "search_files", "rename_file", "move_file", "delete_file"
+                "search_files", "rename_file", "move_file", "delete_file",
+                "ask_vault"
             ),
             registry.plannerVisible().map { it.name }.toSet()
         )
@@ -81,6 +83,14 @@ class ToolRegistryTest {
             assertTrue(spec.reversible)
             assertTrue(spec.plannerVisible)
         }
+
+        // 本地 RAG 域（v1.13）：ask_vault 只读，不需要确认，在规划阶段暴露
+        val askVault = registry.spec(ToolRegistry.TOOL_ASK_VAULT)!!
+        assertEquals(ToolDomain.RAG, askVault.domain)
+        assertTrue(askVault.readOnly)
+        assertFalse(askVault.needConfirm)
+        assertTrue(askVault.plannerVisible)
+        assertEquals(setOf("question", "limit"), askVault.argSchema.keys)
     }
 
     @Test

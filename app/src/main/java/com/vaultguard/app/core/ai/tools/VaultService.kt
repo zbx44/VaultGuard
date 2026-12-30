@@ -1,5 +1,8 @@
 package com.vaultguard.app.core.ai.tools
 
+import com.vaultguard.app.core.rag.KnowledgeDoc
+import com.vaultguard.app.core.rag.KnowledgeKind
+
 /** 账户检索条件（由 ToolRegistry 校验后传入，不含任何敏感字段） */
 data class AccountQuery(
     val query: String? = null,
@@ -185,6 +188,19 @@ data class FileUpdate(
     val missingIds: List<String> = emptyList()
 )
 
+// ---------------- 本地 RAG（v1.13） ----------------
+
+/** RAG 回答的来源（给 UI 来源卡片；只含标题与命中片段，不含任何敏感字段） */
+data class RagSource(
+    val kind: KnowledgeKind,
+    val refId: String,
+    val title: String,
+    val snippet: String = "",
+    /** 文件所在虚拟文件夹（其他类型为空串） */
+    val folder: String = "",
+    val updatedAt: Long = 0L
+)
+
 /**
  * 领域门面：UI 与 AI 工具共用，AI 工具只能通过本接口读写保险箱，
  * 不接触文件路径、密钥、加密参数。
@@ -246,4 +262,12 @@ interface VaultService {
 
     /** 把文件移入回收站（写操作，必须先经确认卡确认，可恢复） */
     suspend fun trashFiles(ids: List<String>): FileUpdate = FileUpdate(changed = 0, missingIds = ids)
+
+    // ---------------- 本地 RAG（v1.13；默认实现便于测试用 fake 只覆盖所需方法） ----------------
+
+    /**
+     * 本地 RAG 语料（只读）：由仓储从有效笔记、文件清单、账号条目的非敏感字段、
+     * 媒体 AI 描述与视频片段文本组装；密码 / 完整卡号 / 证件号 / OTP 密钥等敏感字段绝不进入语料。
+     */
+    suspend fun knowledgeDocs(): List<KnowledgeDoc> = emptyList()
 }

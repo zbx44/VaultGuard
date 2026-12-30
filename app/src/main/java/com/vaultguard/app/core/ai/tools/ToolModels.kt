@@ -28,6 +28,8 @@ sealed interface ResultCardData {
     data class Notes(val notes: List<NoteSummary>, val query: NoteQuery) : ResultCardData
     /** 文件检索结果卡片（点文件可跳转到所在文件夹） */
     data class Files(val files: List<FileSummary>, val query: FileQuery) : ResultCardData
+    /** 本地 RAG 回答卡片（回答文本 + 来源列表；点来源可跳转到对应笔记 / 文件 / 条目） */
+    data class Rag(val answer: String, val sources: List<RagSource>) : ResultCardData
 }
 
 /** 待确认的写操作（确认卡数据）；confirm 后一次性消费 */

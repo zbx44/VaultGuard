@@ -21,6 +21,7 @@ value class Intent private constructor(val name: String) {
         val RENAME_FILE = Intent("rename_file")
         val MOVE_FILE = Intent("move_file")
         val DELETE_FILE = Intent("delete_file")
+        val ASK_VAULT = Intent("ask_vault")
         val UNKNOWN = Intent("unknown")
 
         private val UNKNOWN_WORDS = setOf("unknown", "unsupported", "none", "")

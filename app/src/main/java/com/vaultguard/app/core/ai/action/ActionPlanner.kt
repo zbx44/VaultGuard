@@ -115,7 +115,7 @@ class ActionPlanner(
         val spec = tool?.let { registry.spec(it) }
         if (spec == null || !spec.plannerVisible) {
             return ActionDecision.Clarify(
-                "我还不太确定你想做什么。可以找账号、找笔记、找文件、找照片/视频，或给图片加标签；也可以直接点下方入口。",
+                "我还不太确定你想做什么。可以找账号、问资料、找笔记、找文件、找照片/视频，或给图片加标签；也可以直接点下方入口。",
                 plan
             )
         }
@@ -141,6 +141,7 @@ class ActionPlanner(
         Intent.RENAME_FILE.name -> "要改哪个文件的名字？请告诉我文件名称或 ID，以及新名字。"
         Intent.MOVE_FILE.name -> "要把哪个文件移到哪个文件夹？请告诉我文件名称或 ID 和目标文件夹。"
         Intent.DELETE_FILE.name -> "要删除哪个文件？请告诉我文件名或 ID。"
+        Intent.ASK_VAULT.name -> "你想问哪方面的内容？可以告诉我主题或关键词，我会从笔记、文件等资料里查找。"
         else -> "我还不太确定你想做什么，可以换个说法再试。"
     }
 
