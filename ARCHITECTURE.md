@@ -2,7 +2,7 @@
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
 > 版本基线：v1.14.0（versionCode 31）
-> 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
+> 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 > 最近一次对照源码核对：2026-12-30。
 
 ---
@@ -617,13 +617,13 @@ bash llm/build-android.sh
 - 混淆映射输出到 `release-mapping/mapping-<version>.txt`（本地留存，用于还原线上崩溃堆栈；不入库）。
 - 交付流程：构建 → `apksigner verify`（v2/v3）与 `zipalign -c` 校验 → 复制 `app-release.apk` 为 `安装包/私语-v<version>-release.apk`；旧版本包与映射是否保留以用户指示为准。
 
-### 9.3 当前交付基线（v1.6.0）
+### 9.3 当前交付基线（v1.14.0）
 
-- APK：`D://workbuddy工作区//个人密码保险箱//安装包//私语-v1.6.0-release.apk`（13,045,919 字节 ≈12.44 MiB，含 `lib/arm64-v8a/libvaultllm.so` 9,152,200 字节），SHA-256 `65be5e04df132e6068c0a17324a2a0c86f666c458de95ebbdabff42a0c5e1609`，v2+v3 签名（v3 校验通过），versionCode 11 / versionName 1.6.0，与 v1.5.0 同证书可覆盖升级。
-- 权限不变：`READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`；无网络权限；不新增 `CAMERA`。本地 AI 依赖 `arm64-v8a`（其他 ABI 无 `libvaultllm.so`）。
-- 测试：`testDebugUnitTest` 30/30 通过（`CryptoCoreTest` 21、`DuplicateFinderTest` 4、`AiResultParserTest` 5）；`assembleRelease` 成功。
+- APK：`D://workbuddy工作区//个人密码保险箱//安装包//私语-v1.14.0-release.apk`（13,751,475 字节 ≈13.11 MiB，含 `lib/arm64-v8a/libvaultllm.so`），SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`，v2+v3 签名（证书 SHA-256 `fe400d117636797e8d53b342a7970241a78989d2a0304f4f3b6300e2d69cc21e`，与 v1.13.0 同证书可覆盖升级），versionCode 31 / versionName 1.14.0。
+- 权限不变：`READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限；不新增 `CAMERA`。本地 AI 依赖 `arm64-v8a`（其他 ABI 无 `libvaultllm.so`）。
+- 测试：`testDebugUnitTest` 312/312 通过（最新增补：`DomainRouterTest` 4、`ActionPlannerRoutingTest` 12、`RouteBenchmarkTest` 1，以及笔记/文件/RAG/工具链等域测试，明细见 §10）；`assembleRelease` 成功。
 - 模型文件：`模型\Qwen3.5-0.8B\Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453`）；需用户手动导入应用（不随 APK）。
-- 未做：真机/模拟器实测（本机无设备）——原生推理加载/耗时/识别质量、模型导入与 UI 流程均待 Mate50 验证；m3u8/HLS 仍未支持。
+- 未做：真机/模拟器实测（本机无设备）——原生推理加载/耗时/识别质量、模型导入与 UI 流程、0.8B 域内短提示词的选对率与真实耗时均待真机验证；m3u8/HLS 仍未支持。下一步计划见 [ROADMAP.md](./ROADMAP.md) 与 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 
 ### 9.4 Git 提交与远端同步
 
@@ -673,7 +673,8 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 
 ## 11. 已知限制、风险与技术债
 
-- **测试边界**：只有加密/算法 JVM 单测；ViewModel、媒体导入、相册删除弹窗、ExoPlayer 播放、备份 ZIP 大文件路径均未经自动化或本机真机验证（v1.5.0 尚待 Mate50 实测反馈）。
+- **测试边界**：现有 312 个用例均为 JVM 单测（覆盖加密/算法/存储信封/检索/AI 解析与规划/工具链与审计等纯逻辑），**没有 Android `androidTest` 仪器测试**；ViewModel、媒体导入、相册删除弹窗、ExoPlayer 播放、备份 ZIP 大文件路径、`llmcore`/native 真实推理均未经自动化真机验证（v1.5.0 起的真机项仍待设备实测反馈）。
+- **本地 AI 时延与技术债（v1.14.0 基线）**：`nativeGenerate/nativeDescribe` 每次 `llama_memory_clear` 清空 KV 后整段重算预填充、无前缀缓存；解码只在 EOG/`<|im_end|>`/达到 `maxTokens` 时停止，无停止序列；Kotlin 侧 `withTimeout` 超时后 native 推理不会中止，`:llm` 单线程队列会让下一次请求排队；`LlmConfig(threads=4, nCtx=2048, nBatch=512, imageMaxTokens=256)` 固定未按设备调优；`no_perf=true` 无计时回传，自检的首 token 延迟用极短提示词、速度口径含预填充；`ActionPlanner` 无规划结果缓存，`RulePlanner` 仅覆盖账号快路径；`ItemExtractor` 对账号图片最多 3 次多模态推理（每次重新预填充图片）。优化方案与验收口径见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 - **视频格式**：`ProgressiveMediaSource` 只支持渐进式容器，**m3u8/HLS 分片视频不支持**（夸克等下载的分片视频可能无法播放）；无硬件解码/DRM 适配，超高清/特殊编码可能卡顿或黑屏（由 ExoPlayer 报错提示）。
 - **夸克私有目录**：MediaStore 查不到的视频需在选择页用「文件选择器」SAF 兜底；SAF 选中的文件删除原文件为 best-effort，失败会提示手动删除。
 - **图片加密内存占用**：图片整张读入内存后加密（`readBytes` + `seal`），超大图片/一次选很多张时内存峰值较高；图片导入无进度提示（视频有逐文件进度）。
@@ -731,7 +732,7 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 
 ```
 core/ai/action/ActionModels.kt      Intent、ActionArgs、ActionPlan、ActionDecision
-core/ai/action/ActionPlanParser.kt  严格 JSON 解析 + 白名单校验（只接受 3 个规划工具）
+core/ai/action/ActionPlanParser.kt  一行式指令 `工具|参数=值` 解析（`parseCompact`）+ 兼容完整 JSON 解析；参数白名单/类型/范围按 ToolRegistry 的 ToolSpec 校验（v1.10 起 spec 驱动，不再写死工具名）
 core/ai/action/ActionPrompts.kt     few-shot 示例（7 条）+ 全量/域内两种提示词构建 + 重试提示词 + 用户文本清洗
 core/ai/action/DomainRouter.kt      规则选域：按域词典（中文字数计分/英文小写包含）在有唯一最高分时返回域，否则 null（v1.14.0）
 core/ai/action/RulePlanner.kt       规则兜底规划器：模型误判 unknown/低置信度时把明显的账号查询还原为 search_accounts（剥离前后缀与停用词；写操作/媒体词不接管）
@@ -753,22 +754,31 @@ ui/chat/ChatViewModel.kt / ChatScreen.kt 聊天首屏状态与界面
 
 AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`（v1.14.0 起注入 `autoApproveLowRisk = { settings.aiLowRiskAutoConfirm }`，每次执行实时读取开关）、`aiRuntime`（`AiBudgetState`）、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`，`budgetProvider` 读取 `aiRuntime.budget`）、`chatEngine`。
 
-### 13.2 ActionPlan JSON schema
+### 13.2 指令格式与 ActionPlan 模型
+
+模型主输出（v1.9.6 起）为一行指令，示例：
+
+```
+search_media|mediaType=photo|query=身份证|timeRange=last_week
+ask_vault|question=报销流程
+unknown
+```
+
+- 格式：`工具|参数=值|参数=值`，每行一条；`ActionPlanParser.parse` 先按紧凑格式逐行解析，再兼容完整 JSON（旧格式/测试可用）：
 
 ```json
 {
-  "intent": "search_media",          // search_accounts | search_media | update_tags | unknown
-  "tool": "search_media",            // 必须与 intent 对应；unknown 时为 null
+  "intent": "search_media",
+  "tool": "search_media",
   "args": { "mediaType": "any", "query": "身份证", "timeRange": "last_week", "limit": 20 },
-  "confidence": 0.82,                // 0..1，低于 0.6 由 ActionPlanner 改为追问
-  "needConfirm": false               // 只读工具被强制为 false；update_tags 被强制为 true
+  "confidence": 0.9,
+  "needConfirm": false
 }
 ```
 
-- 顶层字段只允许 `intent/tool/args/confidence/needConfirm`，出现其他字段（如 `password`）直接拒绝。
-- 规划白名单：`search_accounts`（query/tag/limit）、`search_media`（mediaType/query/timeRange/albumId/tags/limit）、`update_tags`（mediaIds/add/remove）；`add_to_album`、`trash_media` 只允许由结果卡/确认卡触发，模型不能规划。
-- 参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore 一律拒绝；值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/`、反斜杠。`limit` 1..50，`mediaType` photo/video/any，`timeRange` today/last_week/last_month/last_year/all，标签 ≤20 个且每个 ≤20 字，`mediaIds` 形如 `[A-Za-z0-9._:-]{1,64}`。
-- 解析器兼容剥离 Markdown ```json 代码块与前后解释文字；任何异常返回 `PlanParseResult.Failure` 不抛出。
+- 可选工具与参数全部来自 `ToolRegistry` 中 `plannerVisible=true` 的 `ToolSpec`（当前 12 个：`search_accounts / search_media / update_tags / search_notes / create_note / update_note / delete_note / search_files / rename_file / move_file / delete_file / ask_vault`）；`add_to_album / trash_media`（结果卡触发）与 `create_account`（聊天图片触发）为 `plannerVisible=false`，模型无法点名。`Intent` 为枚举/值类，覆盖上述工具名与 `unknown`。
+- 参数校验按 `ToolSpec.argSchema` 白名单（`ArgType`、`argMaxLengths / argChoices / argIntRanges / argListItemMax / argListMaxSize / allowPathLikeArgs / requiredArgs / validateArgs`）；默认规则仍拒绝参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore，取值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/` 与反斜杠（笔记正文等长文本由 spec 的 `argMaxLengths` 显式放宽且用 `auditExcludedArgs` 排除出审计摘要）。
+- 紧凑格式的 `confidence` 缺省为 0.9（JSON 输出缺省同值）；任何异常/越界参数返回 `PlanParseResult.Failure` 不抛出。`needConfirm` 由 `ActionPlanner.decide` 读取 `spec.readOnly/needConfirm` 决定，不信任模型输出。
 - ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。v1.9.1 起模型对明显的账号查询误判 `UNKNOWN` 或低置信度时，`RulePlanner` 按规则还原为 `search_accounts`（如「文档中台密码」「个人信息里面文档中台密码」→ query=「文档中台」）；含修改/删除/转账/导出等写操作或照片/视频/标签等媒体词时不接管，仍走追问。`ToolRegistry` 规范化 `search_accounts.query` 时同样剥离「密码/账号/帮我查一下」等非关键词，避免整句塞进 query 检索不到标题。v1.14.0 起为两阶段路由：`ActionPlanner.plan` 在 `RulePlanner` 快路径之后、调模型之前用 `DomainRouter.routeByRules(input)` 选域；选中的域（且预算档不是 LOW）走 `planWithinDomain`——`ActionPrompts.buildDomainUserPrompt` 只列该域 2~4 个工具、仅该域规则与 2~3 条域内示例，解析失败时 `retryWithFullPrompt` 用全量提示词 `buildRetryPrompt` 重试一次；无信号/并列或 LOW 档走 `planSingleStage`（全量提示词，行为与旧版一致）；域内 `unknown`/低置信度直接 `Clarify` 不二次调用。最坏调用次数与 v1.13.0 相同。
 
 ### 13.3 工具注册与新增工具
