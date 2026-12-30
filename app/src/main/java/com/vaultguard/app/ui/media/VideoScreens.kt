@@ -445,9 +445,7 @@ private fun VideoIndexStatusRow(
             Text(
                 text = "标签：${tags.joinToString("、")}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = MaterialTheme.colorScheme.primary
             )
         }
     }

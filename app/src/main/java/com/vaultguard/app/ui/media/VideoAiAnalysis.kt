@@ -575,9 +575,7 @@ private fun ColumnScope.VideoAnalysisContent(
                 text = if (videoTags.isNotEmpty()) videoTags.joinToString("  ") { "#$it" }
                 else index.videoTagSuggestions.joinToString("  ") { "#$it" },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = MaterialTheme.colorScheme.primary
             )
         }
     }
@@ -683,18 +681,14 @@ private fun VideoSegmentRow(
             Text(
                 text = segment.desc.ifBlank { "（这一帧没有文字描述）" },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = MaterialTheme.colorScheme.onSurface
             )
             if (segment.tags.isNotEmpty()) {
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = segment.tags.joinToString("  ") { "#$it" },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }

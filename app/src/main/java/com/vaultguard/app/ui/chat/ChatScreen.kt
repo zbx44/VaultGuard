@@ -840,17 +840,13 @@ private fun MediaCell(
                     Text(
                         text = "▶ ${formatDuration(hit.tMs)}  ${hit.desc}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     if (hit.tags.isNotEmpty()) {
                         Text(
                             text = hit.tags.joinToString("、"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f)
                         )
                     }
                 }
