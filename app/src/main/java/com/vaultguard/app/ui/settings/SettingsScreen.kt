@@ -62,6 +62,7 @@ fun SettingsScreen(
     onAutoLockChange: (Int) -> Unit,
     onClipboardChange: (Int) -> Unit,
     onVideoAutoIndexChange: (Boolean) -> Unit = {},
+    onAiLowRiskAutoConfirmChange: (Boolean) -> Unit = {},
     onChangeMasterPassword: (CharArray, CharArray, (Boolean) -> Unit) -> Unit,
     onShareExport: () -> Unit,
     onExportToUri: (Uri) -> Unit,
@@ -249,6 +250,31 @@ fun SettingsScreen(
                 Switch(
                     checked = state.videoAutoIndex,
                     onCheckedChange = onVideoAutoIndexChange
+                )
+            }
+        }
+
+        SectionCard("AI 写操作确认") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "低风险写操作不再确认",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "开启后，AI 给图片/视频打标签、加入相册、给文件改名时会直接执行，不再弹确认卡，" +
+                            "并在操作记录中标记为「免确认自动执行」（auto_approve）。" +
+                            "删除、新建/修改笔记、移动文件、新增个人信息仍然必须确认。默认关闭。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = state.aiLowRiskAutoConfirm,
+                    onCheckedChange = onAiLowRiskAutoConfirmChange
                 )
             }
         }

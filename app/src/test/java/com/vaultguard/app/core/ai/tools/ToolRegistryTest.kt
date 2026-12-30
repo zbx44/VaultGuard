@@ -99,6 +99,36 @@ class ToolRegistryTest {
     }
 
     @Test
+    fun onlyLowRiskReversibleWritesAreEligibleForAutoApprove() {
+        val lowRiskWrites = registry.all()
+            .filter { !it.readOnly && it.needConfirm && it.risk == ToolRisk.LOW }
+            .map { it.name }
+            .toSet()
+        assertEquals(setOf("update_tags", "add_to_album", "rename_file"), lowRiskWrites)
+
+        assertEquals(ToolRisk.MEDIUM, registry.spec("create_note")!!.risk)
+        assertEquals(ToolRisk.MEDIUM, registry.spec("update_note")!!.risk)
+        assertEquals(ToolRisk.MEDIUM, registry.spec("move_file")!!.risk)
+        for (name in listOf("delete_note", "delete_file", "trash_media", "create_account")) {
+            assertEquals("$name 必须为高风险（强制确认）", ToolRisk.HIGH, registry.spec(name)!!.risk)
+        }
+        // 只读工具不涉及确认，默认 LOW
+        assertTrue(registry.all().filter { it.readOnly }.all { it.risk == ToolRisk.LOW })
+
+        // 未显式标注的写工具默认 HIGH（保守，不可免确认）
+        val defaultWrite = ToolSpec(
+            name = "x_write",
+            description = "写操作",
+            domain = ToolDomain.NOTE,
+            keywords = emptyList(),
+            argSchema = emptyMap(),
+            readOnly = false,
+            needConfirm = true
+        ) { _, _ -> error("测试不执行") }
+        assertEquals(ToolRisk.HIGH, defaultWrite.risk)
+    }
+
+    @Test
     fun rejectsArgumentsOutsideToolSchema() {
         assertTrue(invalid("search_accounts", ActionArgs(query = "github", mediaType = "photo")).contains("不支持参数"))
         assertTrue(invalid("search_media", ActionArgs(tag = "旅行")).contains("不支持参数"))

@@ -2,6 +2,7 @@ package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
 import com.vaultguard.app.core.ai.action.ArgValue
+import com.vaultguard.app.core.model.FileMeta
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,7 +15,7 @@ class ToolExecutorTest {
 
     private val password = "S3cret!Pass#2026"
 
-    private fun setup(): Triple<ToolExecutor, FakeVaultService, InMemoryAuditLog> {
+    private fun setup(autoApproveLowRisk: () -> Boolean = { false }): Triple<ToolExecutor, FakeVaultService, InMemoryAuditLog> {
         val service = FakeVaultService().apply {
             accounts.add(
                 AccountCard(
@@ -42,6 +43,7 @@ class ToolExecutorTest {
                 )
             )
             media.add(MediaSummary(id = "m-2", name = "旅行.mp4", isVideo = true, durationMs = 5000, tags = listOf("旅行")))
+            files.add(FileMeta(id = "f-1", name = "预算表.xlsx", folder = "工作", updatedAt = 1000L))
         }
         val audit = InMemoryAuditLog()
         var now = 1_000_000L
@@ -51,7 +53,8 @@ class ToolExecutorTest {
             service = service,
             audit = audit,
             clock = { now },
-            newId = { "confirm-${++seq}" }
+            newId = { "confirm-${++seq}" },
+            autoApproveLowRisk = autoApproveLowRisk
         )
         // 供测试推进时间
         return Triple(executor, service, audit)
@@ -373,5 +376,163 @@ class ToolExecutorTest {
         assertFalse(missing.ok)
         assertTrue(missing.error!!.contains("noteId"))
         assertEquals("工具应只在确认后执行，校验失败不应出现 pending", 0, audit.recent(50).count { it.action == "confirm" })
+    }
+
+    // ---------------- v1.14.0 低风险免确认 ----------------
+
+    @Test
+    fun lowRiskAutoApproveOffByDefaultKeepsConfirmCard() = runTest {
+        val (executor, service, audit) = setup()
+        val out = executor.invoke("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("旅行")), AuditActor.AI)
+        assertNotNull(out.pending)
+        assertTrue(service.updateTagsCalls.isEmpty())
+        assertEquals("prepare", audit.recent(1).first().action)
+    }
+
+    @Test
+    fun lowRiskAutoApproveExecutesUpdateTagsAlbumAndRenameDirectlyWithAudit() = runTest {
+        val (executor, service, audit) = setup { true }
+
+        val tags = executor.invoke("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("旅行")), AuditActor.AI)
+        assertTrue(tags.ok)
+        assertNull(tags.pending)
+        val done = tags.uiView as ResultCardData.WriteDone
+        assertEquals(1, done.changed)
+        assertEquals(listOf("证件", "旅行"), service.media.first { it.id == "m-1" }.tags)
+        assertTrue(tags.text.contains("免确认"))
+        assertTrue(tags.text.contains("低风险"))
+
+        val album = executor.invoke("add_to_album", ActionArgs(mediaIds = listOf("m-1"), album = "旅行相册"), AuditActor.AI)
+        assertTrue(album.ok)
+        assertNull(album.pending)
+        assertEquals("旅行相册", service.media.first { it.id == "m-1" }.album)
+
+        val renamed = executor.invoke(
+            "rename_file",
+            ActionArgs(extra = mapOf("fileId" to ArgValue.Text("f-1"), "newName" to ArgValue.Text("年度预算.xlsx"))),
+            AuditActor.AI
+        )
+        assertTrue(renamed.ok)
+        assertNull(renamed.pending)
+        assertEquals(listOf("f-1" to "年度预算.xlsx"), service.renameFileCalls)
+        assertEquals("年度预算.xlsx", service.files.first().name)
+
+        val entries = audit.recent(10).reversed()
+        assertEquals(3, entries.size)
+        assertTrue(
+            entries.all {
+                it.action == ToolExecutor.ACTION_AUTO_APPROVE && it.result == "ok" &&
+                    it.actor == AuditActor.AI && it.confirmationId == null
+            }
+        )
+        assertEquals("f-1", entries[2].objectIds.first())
+        assertEquals("rename_file", entries[2].tool)
+    }
+
+    @Test
+    fun mediumAndHighRiskWritesStillRequireConfirmationWhenAutoApproveEnabled() = runTest {
+        val (executor, service, _) = setup { true }
+
+        val createNote = executor.invoke(
+            "create_note",
+            ActionArgs(title = "会议记录", extra = mapOf("content" to ArgValue.Text("下周三复盘"))),
+            AuditActor.AI
+        )
+        assertNotNull("create_note 为中风险，仍须确认", createNote.pending)
+        assertTrue(service.createNoteCalls.isEmpty())
+
+        val updateNote = executor.invoke(
+            "update_note",
+            ActionArgs(extra = mapOf("noteId" to ArgValue.Text("n-1"), "content" to ArgValue.Text("新正文"))),
+            AuditActor.AI
+        )
+        assertNotNull("update_note 为中风险，仍须确认", updateNote.pending)
+        assertTrue(service.updateNoteCalls.isEmpty())
+
+        val moveFile = executor.invoke(
+            "move_file",
+            ActionArgs(extra = mapOf("fileId" to ArgValue.Text("f-1"), "folder" to ArgValue.Text("工作"))),
+            AuditActor.AI
+        )
+        assertNotNull("move_file 为中风险，仍须确认", moveFile.pending)
+        assertTrue(service.moveFileCalls.isEmpty())
+
+        val deleteNote = executor.invoke(
+            "delete_note",
+            ActionArgs(extra = mapOf("noteIds" to ArgValue.Items(listOf("n-1")))),
+            AuditActor.AI
+        )
+        assertNotNull("delete_note 为高风险，仍须确认", deleteNote.pending)
+        assertTrue(service.trashNoteCalls.isEmpty())
+
+        val deleteFile = executor.invoke(
+            "delete_file",
+            ActionArgs(extra = mapOf("fileIds" to ArgValue.Items(listOf("f-1")))),
+            AuditActor.AI
+        )
+        assertNotNull("delete_file 为高风险，仍须确认", deleteFile.pending)
+        assertTrue(service.trashFileCalls.isEmpty())
+
+        val trash = executor.invoke("trash_media", ActionArgs(mediaIds = listOf("m-2")), AuditActor.AI)
+        assertNotNull("trash_media 为高风险，仍须确认", trash.pending)
+        assertTrue(service.trashCalls.isEmpty())
+
+        val createAccount = executor.invoke(
+            "create_account",
+            ActionArgs(itemType = "password", title = "微信", username = "wx_user", password = password),
+            AuditActor.AI
+        )
+        assertNotNull("create_account 为高风险，仍须确认", createAccount.pending)
+        assertTrue(service.createCalls.isEmpty())
+    }
+
+    @Test
+    fun autoApproveFlagIsReadOnEveryInvoke() = runTest {
+        var enabled = false
+        val (executor, service, _) = setup { enabled }
+
+        val first = executor.invoke("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("旅行")), AuditActor.AI)
+        assertNotNull(first.pending)
+        assertTrue(service.updateTagsCalls.isEmpty())
+
+        enabled = true
+        val second = executor.invoke("update_tags", ActionArgs(mediaIds = listOf("m-1"), add = listOf("旅行")), AuditActor.AI)
+        assertTrue(second.ok)
+        assertNull(second.pending)
+        assertEquals(1, service.updateTagsCalls.size)
+
+        enabled = false
+        val third = executor.invoke("update_tags", ActionArgs(mediaIds = listOf("m-1"), remove = listOf("旅行")), AuditActor.AI)
+        assertNotNull(third.pending)
+        assertEquals(1, service.updateTagsCalls.size)
+    }
+
+    @Test
+    fun autoApproveFailureReturnsErrorAndAuditsError() = runTest {
+        val spec = ToolSpec(
+            name = "archive_note",
+            description = "归档一条笔记（写操作，必须用户确认后执行）",
+            domain = ToolDomain.NOTE,
+            keywords = listOf("归档", "笔记"),
+            argSchema = mapOf("noteId" to ArgType.STRING),
+            readOnly = false,
+            needConfirm = true,
+            risk = ToolRisk.LOW,
+            plannerVisible = false,
+            stage = ToolStage.EXECUTE,
+            requiredArgs = listOf("noteId"),
+            execute = { _, _ -> error("磁盘写入失败") }
+        )
+        val registry = ToolRegistry(ToolRegistry.createDefault().all() + spec)
+        val audit = InMemoryAuditLog()
+        val executor = ToolExecutor(registry, FakeVaultService(), audit, autoApproveLowRisk = { true })
+        val out = executor.invoke("archive_note", ActionArgs(extra = mapOf("noteId" to ArgValue.Text("n-1"))), AuditActor.AI)
+        assertFalse(out.ok)
+        assertTrue(out.error!!.contains("执行失败"))
+        assertTrue(out.error!!.contains("磁盘写入失败"))
+        val entry = audit.recent(1).first()
+        assertEquals("archive_note", entry.tool)
+        assertEquals(ToolExecutor.ACTION_AUTO_APPROVE, entry.action)
+        assertTrue(entry.result.startsWith("error:"))
     }
 }

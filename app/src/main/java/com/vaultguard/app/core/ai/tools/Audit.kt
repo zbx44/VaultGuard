@@ -15,7 +15,7 @@ data class AuditEntry(
     val timestamp: Long,
     val actor: AuditActor,
     val tool: String,
-    /** execute / prepare / confirm / cancel */
+    /** execute / prepare / confirm / cancel / auto_approve（低风险免确认自动执行） */
     val action: String,
     val argsSummary: String,
     val objectIds: List<String> = emptyList(),

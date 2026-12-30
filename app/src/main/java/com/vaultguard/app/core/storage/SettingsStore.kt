@@ -24,11 +24,20 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_PHOTO_VERTICAL_SWIPE, true)
         set(value) = prefs.edit().putBoolean(KEY_PHOTO_VERTICAL_SWIPE, value).apply()
 
+    /**
+     * AI 低风险写操作是否免确认直接执行（默认关闭；v1.14.0）。
+     * 仅风险等级为 LOW 的写工具（打标签 / 加相册 / 文件改名）且由 AI 发起时生效，删除、新建、移动、修改等仍强制确认。
+     */
+    var aiLowRiskAutoConfirm: Boolean
+        get() = prefs.getBoolean(KEY_AI_LOW_RISK_AUTO_CONFIRM, false)
+        set(value) = prefs.edit().putBoolean(KEY_AI_LOW_RISK_AUTO_CONFIRM, value).apply()
+
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_seconds"
         private const val KEY_CLIPBOARD = "clipboard_clear_seconds"
         private const val KEY_VIDEO_AUTO_INDEX = "video_auto_index"
         private const val KEY_PHOTO_VERTICAL_SWIPE = "photo_vertical_swipe"
+        private const val KEY_AI_LOW_RISK_AUTO_CONFIRM = "ai_low_risk_auto_confirm"
         val AUTO_LOCK_OPTIONS = listOf(0, 30, 60, 300, 900)
         val CLIPBOARD_OPTIONS = listOf(15, 30, 60, 0)
     }

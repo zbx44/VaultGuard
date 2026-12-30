@@ -1,6 +1,8 @@
 package com.vaultguard.app.core.ai.action
 
 import com.vaultguard.app.core.ai.AiBudget
+import com.vaultguard.app.core.ai.AiTier
+import com.vaultguard.app.core.ai.tools.ToolDomain
 import com.vaultguard.app.core.ai.tools.ToolRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -16,9 +18,12 @@ fun interface ActionLlm {
  * 1. 从预算提供者读取本地 AI 自检档位对应的 [AiBudget]（maxTokens / 超时 / 重试 / few-shot 数量）；
  * 2. 预算为「不可用」时不再调用模型，直接走规则兜底（AI 入口在界面层同步关闭）；
  * 3. 明确的账号/密码类查询先走 [RulePlanner] 规则快路径，立即返回结果、不调用模型；
- * 4. 其余请求让本地模型按预算内的 few-shot 提示词输出一行指令，严格解析；
- * 5. 解析失败或超时时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
- * 6. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
+ * 4. 两阶段路由（v1.14）：第一阶段 [DomainRouter] 用规则选域（HIGH/MEDIUM 档）；命中唯一域时
+ *    第二阶段只带该域工具/规则/示例的短提示词生成一行指令；LOW 档预算紧、或规则信号不明确
+ *    （无信号/并列）时不路由，直接用单阶段全量提示词；
+ * 5. 域内提示词解析失败时，改用单阶段全量提示词重试一次（放宽兜底，不多于原重试次数）；
+ * 6. 解析失败或超时按预算重试（0 次则直接兜底），仍失败走 [ActionDecision.Fallback]；
+ * 7. 低置信度或未知意图走 [ActionDecision.Clarify]（追问，不猜）。
  *
  * v1.10 起工具集合、参数白名单与是否需要确认全部从 [registry] 的 ToolSpec 派生，
  * 新增工具只需注册 spec，规划器本身不再写死任何工具名。
@@ -43,33 +48,73 @@ class ActionPlanner(
         // 规则快路径：明确的账号/密码类查询直接按关键词检索，不调用模型（0.8B 模型一次规划要数秒）
         RulePlanner.fallback(input)?.let { return ActionDecision.Execute(it) }
         val maxTokens = budget.maxTokens.coerceAtLeast(1)
-        val retries = budget.retries.coerceAtLeast(0)
+        // 两阶段路由第一阶段：LOW 档位（无重试、maxTokens 最小）退化为单阶段短提示词；其余按规则选域
+        val domain = if (budget.tier == AiTier.LOW) null else DomainRouter.routeByRules(input)
+        return if (domain != null) {
+            planWithinDomain(input, domain, budget, maxTokens)
+        } else {
+            planSingleStage(input, budget, maxTokens)
+        }
+    }
+
+    /**
+     * 第二阶段（域内规划）：只带该域工具、规则与示例的短提示词生成计划。
+     * 解析失败时改用单阶段全量提示词重试一次（可能是路由选错域或模型没按域内格式输出）。
+     */
+    private suspend fun planWithinDomain(
+        input: String,
+        domain: ToolDomain,
+        budget: AiBudget,
+        maxTokens: Int
+    ): ActionDecision {
+        val first = callLlm(
+            ActionPrompts.buildDomainUserPrompt(input, domain, budget.fewShotCount, registry),
+            maxTokens,
+            budget.timeoutMs
+        ).getOrElse { t -> return unavailableFallback(t) }
+        return when (val parsed = ActionPlanParser.parse(first, registry)) {
+            is PlanParseResult.Success -> resolveWithRuleFallback(parsed.plan, input)
+            is PlanParseResult.Failure -> retryWithFullPrompt(input, first, parsed.reason, budget, maxTokens)
+        }
+    }
+
+    /** 单阶段规划：全量工具表提示词（LOW 档、规则未命中明确域、或域内解析失败后的重试兜底） */
+    private suspend fun planSingleStage(input: String, budget: AiBudget, maxTokens: Int): ActionDecision {
         val first = callLlm(
             ActionPrompts.buildUserPrompt(input, budget.fewShotCount, registry),
             maxTokens,
             budget.timeoutMs
         ).getOrElse { t -> return unavailableFallback(t) }
-        when (val parsed = ActionPlanParser.parse(first, registry)) {
-            is PlanParseResult.Success -> return resolveWithRuleFallback(parsed.plan, input)
-            is PlanParseResult.Failure -> {
-                if (retries <= 0) {
-                    return ActionDecision.Fallback(
-                        "本地 AI 输出不符合要求（当前预算：${budget.tier.label}档 · 单次尝试），" +
-                            "已切换为规则兜底，请直接使用下方入口手动查找。"
-                    )
-                }
-                val second = callLlm(
-                    ActionPrompts.buildRetryPrompt(input, first, parsed.reason, budget.fewShotCount, registry),
-                    maxTokens,
-                    budget.timeoutMs
-                ).getOrElse { t -> return unavailableFallback(t) }
-                return when (val retried = ActionPlanParser.parse(second, registry)) {
-                    is PlanParseResult.Success -> resolveWithRuleFallback(retried.plan, input)
-                    is PlanParseResult.Failure -> ActionDecision.Fallback(
-                        "没能理解这句话，可以换个说法再试，或点击下方入口手动查找。"
-                    )
-                }
-            }
+        return when (val parsed = ActionPlanParser.parse(first, registry)) {
+            is PlanParseResult.Success -> resolveWithRuleFallback(parsed.plan, input)
+            is PlanParseResult.Failure -> retryWithFullPrompt(input, first, parsed.reason, budget, maxTokens)
+        }
+    }
+
+    /** 解析失败后的重试：使用单阶段全量提示词并带上上次输出与错误原因；预算不允许重试或再次失败则兜底 */
+    private suspend fun retryWithFullPrompt(
+        input: String,
+        previousOutput: String,
+        reason: String,
+        budget: AiBudget,
+        maxTokens: Int
+    ): ActionDecision {
+        if (budget.retries <= 0) {
+            return ActionDecision.Fallback(
+                "本地 AI 输出不符合要求（当前预算：${budget.tier.label}档 · 单次尝试），" +
+                    "已切换为规则兜底，请直接使用下方入口手动查找。"
+            )
+        }
+        val second = callLlm(
+            ActionPrompts.buildRetryPrompt(input, previousOutput, reason, budget.fewShotCount, registry),
+            maxTokens,
+            budget.timeoutMs
+        ).getOrElse { t -> return unavailableFallback(t) }
+        return when (val retried = ActionPlanParser.parse(second, registry)) {
+            is PlanParseResult.Success -> resolveWithRuleFallback(retried.plan, input)
+            is PlanParseResult.Failure -> ActionDecision.Fallback(
+                "没能理解这句话，可以换个说法再试，或点击下方入口手动查找。"
+            )
         }
     }
 

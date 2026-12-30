@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,7 +30,10 @@ class ChatEngineTest {
             if (outputs.isEmpty()) error("本地模型尚未导入") else outputs.removeAt(0)
     }
 
-    private fun setup(vararg outputs: String): Triple<ChatEngine, FakeVaultService, InMemoryAuditLog> {
+    private fun setup(
+        vararg outputs: String,
+        autoApproveLowRisk: Boolean = false
+    ): Triple<ChatEngine, FakeVaultService, InMemoryAuditLog> {
         val service = FakeVaultService().apply {
             accounts.add(
                 AccountCard(
@@ -47,7 +51,12 @@ class ChatEngineTest {
             media.add(MediaSummary(id = "m-1", name = "身份证.jpg", isVideo = false, tags = listOf("证件")))
         }
         val audit = InMemoryAuditLog()
-        val executor = ToolExecutor(ToolRegistry.createDefault(), service, audit)
+        val executor = ToolExecutor(
+            ToolRegistry.createDefault(),
+            service,
+            audit,
+            autoApproveLowRisk = { autoApproveLowRisk }
+        )
         val engine = ChatEngine(ActionPlanner(ScriptedLlm(outputs.toMutableList())), executor)
         return Triple(engine, service, audit)
     }
@@ -169,6 +178,39 @@ class ChatEngineTest {
         assertEquals(ChatTurnKind.FALLBACK, turn.kind)
         assertTrue(turn.text.contains("本地 AI 暂时不可用"))
         assertTrue(turn.cards.isEmpty())
+    }
+
+    @Test
+    fun lowRiskAutoApproveSkipsConfirmCardAndAuditsAutoApprove() = runTest {
+        val (engine, service, audit) = setup(
+            """{"intent":"update_tags","tool":"update_tags","args":{"mediaIds":["m-1"],"add":["旅行"]},"confidence":0.9}""",
+            autoApproveLowRisk = true
+        )
+        val turn = engine.handle("给身份证照片加旅行标签")
+        assertEquals(ChatTurnKind.EXECUTED, turn.kind)
+        assertNull("低风险免确认开启后不再生成确认卡", turn.pending)
+        val card = turn.cards.single() as ResultCardData.WriteDone
+        assertEquals(1, card.changed)
+        assertTrue(turn.text.contains("免确认"))
+        assertEquals(listOf("证件", "旅行"), service.media.first().tags)
+        val entry = audit.recent(1).first()
+        assertEquals("auto_approve", entry.action)
+        assertEquals("ok", entry.result)
+        assertEquals(AuditActor.AI, entry.actor)
+        assertNull(entry.confirmationId)
+    }
+
+    @Test
+    fun lowRiskAutoApproveStillConfirmsNonLowRiskWrite() = runTest {
+        val (engine, service, audit) = setup(
+            """{"intent":"create_note","tool":"create_note","args":{"title":"会议记录","content":"下周三复盘"},"confidence":0.9}""",
+            autoApproveLowRisk = true
+        )
+        val turn = engine.handle("帮我记一条笔记：周三复盘，下周三前完成排期")
+        assertEquals(ChatTurnKind.CONFIRM, turn.kind)
+        assertNotNull(turn.pending)
+        assertTrue(service.createNoteCalls.isEmpty())
+        assertEquals("prepare", audit.recent(1).first().action)
     }
 
     @Test

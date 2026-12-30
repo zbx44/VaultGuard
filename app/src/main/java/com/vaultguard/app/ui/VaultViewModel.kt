@@ -109,6 +109,8 @@ data class VaultUiState(
     val videoIndexes: Map<String, VideoSegmentIndex> = emptyMap(),
     /** 设置开关：导入视频后自动排队建立视频 AI 索引 */
     val videoAutoIndex: Boolean = true,
+    /** 设置开关：AI 低风险写操作（打标签/加相册/文件改名）是否免确认直接执行（默认关闭） */
+    val aiLowRiskAutoConfirm: Boolean = false,
     /** 相册设置：查看照片时上下滑动切换上一张/下一张（关闭后为左右滑动） */
     val photoVerticalSwipe: Boolean = true
 )
@@ -185,6 +187,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     clipboardClearSeconds = repository.clipboardClearSeconds,
                     llmStatus = llmStatus,
                     videoAutoIndex = repository.settings.videoAutoIndex,
+                    aiLowRiskAutoConfirm = repository.settings.aiLowRiskAutoConfirm,
                     photoVerticalSwipe = repository.settings.photoVerticalSwipe,
                     aiProfile = if (checking) it.aiProfile else validProfile
                 )
@@ -1078,6 +1081,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** 设置：导入视频后是否自动排队建视频索引（低端/不可用档位不自动索引，仍可手动建索引） */
     fun setVideoAutoIndex(enabled: Boolean) {
         repository.settings.videoAutoIndex = enabled
+        refresh()
+    }
+
+    /**
+     * 设置：AI 低风险写操作是否免确认直接执行（默认关闭）。
+     * 仅对打标签 / 加相册 / 文件改名生效，执行后审计记为 auto_approve；删除、新建、移动等仍弹确认卡。
+     */
+    fun setAiLowRiskAutoConfirm(enabled: Boolean) {
+        repository.settings.aiLowRiskAutoConfirm = enabled
         refresh()
     }
 

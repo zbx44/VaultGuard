@@ -64,7 +64,13 @@ class AppContainer(context: Context) {
         }
     }
     val toolRegistry: ToolRegistry = ToolRegistry.createDefault(ragAnswerer)
-    val toolExecutor: ToolExecutor = ToolExecutor(toolRegistry, vaultService, auditLog)
+    /** 低风险免确认（v1.14）：默认关闭，仅在设置中开启后对 LOW 风险写操作生效（审计记 auto_approve） */
+    val toolExecutor: ToolExecutor = ToolExecutor(
+        registry = toolRegistry,
+        service = vaultService,
+        audit = auditLog,
+        autoApproveLowRisk = { settings.aiLowRiskAutoConfirm }
+    )
     /** 图片 → 条目草稿的分步识别（先判意图类型，再按类型提取，账号可疑时补读） */
     val itemExtractor: ItemExtractor = ItemExtractor(
         analyze = { bytes, instruction, maxTokens -> localLlm.describeImage(bytes, instruction, maxTokens) },

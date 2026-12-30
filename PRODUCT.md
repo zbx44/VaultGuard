@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.13.0（versionCode 30）
+> 当前版本：v1.14.0（versionCode 31）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 > 最后更新：2026-12-30。
 
@@ -14,7 +14,7 @@
 1. **手机丢了也不泄露**：所有条目、图片、视频在落盘前已用 AES-256-GCM 加密；主密码不落盘、不联网、不申请网络权限；磁盘上只有随机 ID 与密文。
 2. **主密码是唯一钥匙**：不提供指纹/生物识别（v1.4.0 起明确取消）；主密码至少 6 位，强度只提示不阻止；忘记主密码无法找回，只能靠加密备份恢复。
 3. **隐私资产不只密码**：除账号密码、银行卡、身份信息、动态口令外，把相册里的敏感图片、夸克/UC 下载的视频也加密收进同一保险箱，并能在 App 内安全查看/播放。
-4. **AI 是本地助手，不是云服务**：聊天找账号 / 找照片 / 找视频 / 整理相册 / 打标签由手机本地模型解析为严格的白名单指令，只能通过 `VaultService` 访问存储；写操作必须确认并记审计，密码只在界面卡片展示、不进聊天文本与审计；模型、识别结果与输入图片全部留在手机内，断网或飞行模式全部功能可用。
+4. **AI 是本地助手，不是云服务**：聊天找账号 / 找照片 / 找视频 / 整理相册 / 打标签由手机本地模型解析为严格的白名单指令，只能通过 `VaultService` 访问存储；写操作默认必须确认并记审计（v1.14.0 起可在设置中显式开启「低风险写操作不再确认」，仅打标签 / 加相册 / 文件改名生效），密码只在界面卡片展示、不进聊天文本与审计；模型、识别结果与输入图片全部留在手机内，断网或飞行模式全部功能可用。
 5. **可视化、稳重、单手可用**：墨蓝 + 暖金 + 宣纸白视觉；聊天首屏 + 人工兜底入口；离开自动锁定；复制自动清剪贴板。
 
 目标用户：Android 9+ 手机上的单个个人用户，用来保存密码、证件、银行卡、动态口令以及不想留在相册/下载目录里的私密图片与视频，并用本地离线 AI 快速找回这些资产。
@@ -150,6 +150,18 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.21 两阶段域路由与低风险免确认（v1.14.0）
+
+本轮完成 P2 体验与稳定两项：① 工具路由两阶段化（先选域、再在域内 1~4 个工具里生成指令），降低 0.8B 小模型面对 12 个工具选错的概率并缩短提示词；② 低风险写操作免确认（设置页开关，默认关闭）。不新增存储文件、不新增权限、不改 llmcore / SYV1 / 备份格式。
+
+- **第一阶段：规则选域**（`core/ai/action/DomainRouter.kt`）：词典按 `ToolDomain` 分组（ACCOUNT / MEDIA / NOTE / FILE / RAG），词条按字数计分（“笔记里”3 分压过“笔记”2 分；英文词按小写包含匹配）；唯一最高分才路由，无信号或并列第一返回 null。只做零成本规则判断，不额外调用模型做域分类（避免多一次推理耗时与新的误判点）。
+- **第二阶段：域内短提示词**（`ActionPrompts`）：`buildToolGuide(registry, domain)` 只列该域 `plannerVisible` 工具与该域那一条规则；`examplesFor(domain, count)` 只取该域示例并保留原编号（示例 1~7 编号不变），再补通用 unknown 示例（ACCOUNT 示例1+7、MEDIA 示例2/6+7、NOTE 示例3+7、RAG 示例4+7、FILE 示例5+7，按 `fewShotCount` 截取）；`buildDomainUserPrompt` 拼出域内提示词，抬头注明“用户的话属于「照片/视频」类，只从下面工具里选一个”。
+- **Planner 流程**（`ActionPlanner`）：预算不可用 → 规则兜底 → `RulePlanner` 账号快路径 → 两阶段路由（HIGH/MEDIUM 档且规则命中唯一域）→ 域内提示词；否则走单阶段全量提示词（LOW 档“退化为单阶段短表”、规则不确定的输入）。域内解析失败时改用单阶段全量提示词重试一次（`buildRetryPrompt`，带上次输出与错误原因），最坏调用次数与旧版一致（HIGH 2 次 / LOW 1 次）；域内返回 unknown 或低置信度按原逻辑追问，不再二次调用。
+- **风险分级**（`ToolModels`）：`ToolRisk { LOW, MEDIUM, HIGH }`，`ToolSpec.risk` 默认 `readOnly ? LOW : HIGH`（未标注的写工具保守为 HIGH）。标注：LOW = `update_tags` / `add_to_album` / `rename_file`；MEDIUM = `create_note` / `update_note` / `move_file`；HIGH = `delete_note` / `delete_file` / `trash_media` / `create_account`。
+- **低风险免确认**（`ToolExecutor` + `SettingsStore` + 设置页）：`SettingsStore.aiLowRiskAutoConfirm`（key `ai_low_risk_auto_confirm`，默认 false）；`AppContainer` 注入 `ToolExecutor(autoApproveLowRisk = { settings.aiLowRiskAutoConfirm })`，每次调用实时读取；仅当 `!readOnly && needConfirm && risk == LOW && 开关打开` 时跳过确认卡，经与直接调用相同的参数校验后 `spec.execute`，摘要与目标同确认卡一致，审计 `action = auto_approve`、`actor = AI`、`result = ok / error:<原因>`、`confirmationId = null`；聊天回复以「已免确认直接执行（低风险）：…」开头并展示 WriteDone 结果卡。MEDIUM / HIGH 风险写操作、只读工具、开关关闭时行为与旧版一致。设置页新增「AI 写操作确认」卡片与「低风险写操作不再确认」开关（说明仅打标签 / 加相册 / 改名生效，删除、新建 / 修改笔记、移动文件、新增个人信息仍需确认，默认关闭）。
+- **测试与构建**：新增 `DomainRouterTest`（4 项：各域话术、长短语优先、并列 / 无关返回 null、英文忽略大小写）、`ActionPlannerRoutingTest`（12 项：MEDIA / RAG 域内提示词只含本域工具规则示例、歧义单阶段一次调用、LOW 档跳过路由、五域提示词更短且工具更少、域内解析失败全量重试、两次失败兜底、unknown 追问不再调用、超时兜底、示例按域裁剪保留编号、输入清洗）、`RouteBenchmarkTest`（14 条标注话术：单阶段 vs 两阶段——候选工具 12 → 平均 3.3、平均提示词 1732 → 646 字符、每句 1 次模型调用、路由召回 14/14；按显式假设的误选模型估算准确率 0.43 → 0.82）；`ToolExecutorTest` +5（默认关闭仍弹确认卡、LOW 三工具直接执行与审计、MEDIUM / HIGH 仍确认、开关实时读取、执行异常审计 error）、`ChatEngineTest` +2（免确认直接执行并审计 auto_approve、create_note 仍确认）、`ToolRegistryTest` +1（LOW 白名单与默认 HIGH）、`ActionPlannerBudgetTest` 更新 HIGH 域内提示词与歧义全量断言；JVM 单测 **312/312** 通过；`assembleRelease` 成功，APK versionCode 31 / versionName 1.14.0（13,751,475 字节，SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`），权限清单无新增，签名证书同前。
+- **未做 / 下一版**：本版未真机验证 0.8B 模型在域内短提示词下的实际选对率与耗时（路由召回 / 提示词缩减 / 降级路径已由单测与模拟对比覆盖）；聊天历史结果卡片引用恢复（原“顺带”项）未做，留待后续打磨。
 
 ### 2.20 本地 RAG（v1.13.0）
 

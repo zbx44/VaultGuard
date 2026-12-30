@@ -7,6 +7,9 @@ import java.util.UUID
  * 确认执行器（v1.10 起完全由 ToolSpec 驱动，不感知具体工具名）：
  * - 只读工具：校验参数 → 执行 → 返回结果卡片（modelView + uiView）并写审计；
  * - 写工具：校验参数 → 由 spec.resolveTargets / confirmSummary 生成 [PendingAction] 确认卡，不执行；
+ * - 低风险免确认（v1.14，默认关闭）：当 [autoApproveLowRisk] 为 true 且写工具 risk == LOW（打标签 / 加相册 /
+ *   文件改名）时跳过确认卡直接执行，审计 action 记为 `auto_approve`；删除、新建、移动、修改、新增条目等
+ *   非 LOW 风险工具仍必须确认；
  * - [confirm] 后才真正执行写操作，执行前再次校验白名单与参数；确认一次性、有有效期；
  * - 审计只记录时间、主体、工具、动作、参数摘要、对象 ID、结果；参数摘要与对象 ID 均来自 spec 配置，
  *   敏感字段与正文默认不落审计（ToolSpec.auditExcludedArgs）。
@@ -17,12 +20,14 @@ class ToolExecutor(
     private val audit: AuditLog,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
-    private val pendingTtlMs: Long = DEFAULT_PENDING_TTL_MS
+    private val pendingTtlMs: Long = DEFAULT_PENDING_TTL_MS,
+    /** 「低风险写操作不再确认」开关（设置页，默认关闭）；每次调用时实时读取 */
+    private val autoApproveLowRisk: () -> Boolean = { false }
 ) {
     private val pending = LinkedHashMap<String, PendingAction>()
     private val pendingLock = Any()
 
-    /** 统一入口：按 ToolSpec.readOnly 自动分流执行或生成确认卡 */
+    /** 统一入口：按 ToolSpec.readOnly 自动分流执行或生成确认卡（LOW 风险写操作在开关打开时直接执行） */
     suspend fun invoke(toolName: String, args: ActionArgs, actor: AuditActor = AuditActor.AI): ToolOutput {
         val spec = registry.spec(toolName)
             ?: return ToolOutput(false, toolName, error = "未知工具：$toolName")
@@ -31,10 +36,43 @@ class ToolExecutor(
                 log(toolName, "invoke", args.summary(spec.auditExcludedArgs), emptyList(), "invalid:${validation.message}", actor, null)
                 ToolOutput(false, toolName, error = "参数不合法：${validation.message}")
             }
-            is ToolValidation.Ok ->
-                if (spec.readOnly) executeRead(spec, validation.args, actor)
-                else prepareWrite(spec, validation.args, actor)
+            is ToolValidation.Ok -> when {
+                spec.readOnly -> executeRead(spec, validation.args, actor)
+                canAutoApprove(spec) -> executeAutoApproved(spec, validation.args, actor)
+                else -> prepareWrite(spec, validation.args, actor)
+            }
         }
+    }
+
+    /** 仅「需要确认的写工具 + 风险 LOW + 设置开关打开」三条同时满足才免确认 */
+    private fun canAutoApprove(spec: ToolSpec): Boolean =
+        !spec.readOnly && spec.needConfirm && spec.risk == ToolRisk.LOW && autoApproveLowRisk()
+
+    /** 低风险写操作免确认直接执行：与 confirm 相同的校验后执行路径，审计 action=auto_approve */
+    private suspend fun executeAutoApproved(spec: ToolSpec, args: ActionArgs, actor: AuditActor): ToolOutput {
+        val targets = if (spec.resolveTargets != null) {
+            spec.resolveTargets.invoke(args, service)
+        } else {
+            defaultMediaTargets(args)
+        }
+        val affectedIds = targets.map { it.id }
+        val summary = spec.confirmSummary?.invoke(args, targets)
+            ?: "${spec.description}：${formatTargets(targets)}"
+        val execution = try {
+            spec.execute(args, service)
+        } catch (t: Throwable) {
+            log(spec.name, ACTION_AUTO_APPROVE, args.summary(spec.auditExcludedArgs), affectedIds, "error:${t.message ?: "未知错误"}", actor, null)
+            return ToolOutput(false, spec.name, error = "执行失败：${t.message ?: "未知错误"}")
+        }
+        log(spec.name, ACTION_AUTO_APPROVE, args.summary(spec.auditExcludedArgs), affectedIds + listOfNotNull(execution.createdId), "ok", actor, null)
+        return ToolOutput(
+            ok = true,
+            tool = spec.name,
+            modelView = execution.modelView,
+            uiView = execution.card,
+            text = "已免确认直接执行（低风险）：${execution.text.ifBlank { summary }}",
+            createdId = execution.createdId
+        )
     }
 
     private suspend fun executeRead(spec: ToolSpec, args: ActionArgs, actor: AuditActor): ToolOutput {
@@ -191,5 +229,8 @@ class ToolExecutor(
 
     companion object {
         const val DEFAULT_PENDING_TTL_MS = 10 * 60 * 1000L
+
+        /** 低风险免确认自动执行的审计动作名 */
+        const val ACTION_AUTO_APPROVE = "auto_approve"
     }
 }

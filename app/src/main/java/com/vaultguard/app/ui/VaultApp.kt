@@ -687,6 +687,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onAutoLockChange = { viewModel.setAutoLock(it) },
                     onClipboardChange = { viewModel.setClipboardClear(it) },
                     onVideoAutoIndexChange = { viewModel.setVideoAutoIndex(it) },
+                    onAiLowRiskAutoConfirmChange = { viewModel.setAiLowRiskAutoConfirm(it) },
                     onChangeMasterPassword = { old, new, done ->
                         viewModel.changeMasterPassword(old, new, done)
                     },

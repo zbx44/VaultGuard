@@ -39,13 +39,40 @@ class ActionPlannerBudgetTest {
     }
 
     @Test
-    fun highBudgetUsesFullPromptAndTokens() = runTest {
+    fun highBudgetUsesDomainPromptForRoutedInputAndTokens() = runTest {
         val llm = RecordingLlm { _, _ -> validAccount }
         val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.HIGH) })
         val decision = planner.plan("帮我找一下上周的照片")
         assertTrue(decision is ActionDecision.Execute)
         assertEquals(listOf(96), llm.maxTokens)
-        assertTrue(llm.prompts.single().contains("示例4："))
+        // v1.14 两阶段路由：MEDIA 域短提示词只带该域工具/示例（示例2、示例6 + 通用示例7），不再带其他域工具与示例1/3/4
+        val prompt = llm.prompts.single()
+        assertTrue(prompt.contains("search_media"))
+        assertTrue(prompt.contains("update_tags"))
+        assertFalse(prompt.contains("search_notes"))
+        assertFalse(prompt.contains("search_files"))
+        assertFalse(prompt.contains("ask_vault"))
+        assertFalse(prompt.contains("search_accounts"))
+        assertTrue(prompt.contains("示例2："))
+        assertTrue(prompt.contains("示例6："))
+        assertTrue(prompt.contains("示例7："))
+        assertFalse(prompt.contains("示例4："))
+    }
+
+    @Test
+    fun highBudgetFallsBackToFullPromptWhenDomainIsAmbiguous() = runTest {
+        val llm = RecordingLlm { _, _ -> validAccount }
+        val planner = ActionPlanner(llm = llm, budgetProvider = { AiBudget.forTier(AiTier.HIGH) })
+        val decision = planner.plan("帮我处理一下那个东西")
+        assertTrue(decision is ActionDecision.Execute)
+        assertEquals(listOf(96), llm.maxTokens)
+        assertEquals(1, llm.calls)
+        val prompt = llm.prompts.single()
+        // 无域信号 → 单阶段全量提示词（4 条示例、全部工具）
+        assertTrue(prompt.contains("示例1："))
+        assertTrue(prompt.contains("示例4："))
+        assertTrue(prompt.contains("search_files"))
+        assertTrue(prompt.contains("ask_vault"))
     }
 
     @Test

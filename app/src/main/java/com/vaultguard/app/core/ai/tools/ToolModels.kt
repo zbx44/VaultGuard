@@ -2,8 +2,24 @@ package com.vaultguard.app.core.ai.tools
 
 import com.vaultguard.app.core.ai.action.ActionArgs
 
-/** 工具领域；NOTE / FILE / RAG 为后续扩展（v1.11~v1.13）使用 */
-enum class ToolDomain { ACCOUNT, MEDIA, NOTE, FILE, RAG }
+/** 工具领域（两阶段路由按域选工具；域标签用于域内提示词的文案） */
+enum class ToolDomain(val label: String) {
+    ACCOUNT("账号"),
+    MEDIA("照片/视频"),
+    NOTE("笔记"),
+    FILE("文件"),
+    RAG("资料问答")
+}
+
+/**
+ * 写操作风险等级（v1.14.0）：只有 [LOW] 且用户在设置中打开「低风险免确认」时，
+ * 才能跳过确认卡直接执行并审计 `auto_approve`；删除、创建等一律保持强制确认。
+ */
+enum class ToolRisk(val label: String) {
+    LOW("低风险"),
+    MEDIUM("中风险"),
+    HIGH("高风险")
+}
 
 /** 两阶段路由：PLAN 阶段可被 ActionPlanner 暴露给模型；EXECUTE 阶段只由结果卡/确认卡/人工入口触发 */
 enum class ToolStage { PLAN, EXECUTE }
@@ -63,6 +79,11 @@ data class ToolSpec(
     val readOnly: Boolean,
     val needConfirm: Boolean,
     val reversible: Boolean = false,
+    /**
+     * 写操作风险等级：默认写操作按 [ToolRisk.HIGH] 处理（保守，不可免确认）；
+     * 只读工具不涉及确认，默认 [ToolRisk.LOW]。仅可逆的低风险写操作（打标签/加相册/文件改名）显式标 LOW。
+     */
+    val risk: ToolRisk = if (readOnly) ToolRisk.LOW else ToolRisk.HIGH,
     /** 是否在规划阶段暴露给模型；第二轮工具（如删除/加相册）只由结果卡触发 */
     val plannerVisible: Boolean = true,
     val stage: ToolStage = ToolStage.PLAN,

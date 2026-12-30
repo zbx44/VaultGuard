@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — 私语（Siyu / VaultGuard）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 版本基线：v1.13.0（versionCode 30）
+> 版本基线：v1.14.0（versionCode 31）
 > 本文描述**代码实际如何组织与运行**；产品范围与阶段目标见 [PRODUCT.md](./PRODUCT.md)。
 > 最近一次对照源码核对：2026-12-30。
 
@@ -267,6 +267,7 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 
 - `JsonCodec`：`ignoreUnknownKeys=true, encodeDefaults=true`，因此旧版 `biometricWrappedMasterKey/biometricMode` 等字段会被忽略并在重写时丢弃。
 - 本地 RAG（v1.13.0）：不新增仓储方法与持久化文件；`VaultService.knowledgeDocs()` 默认返回空列表，`RepositoryVaultService` 覆盖为 `KnowledgeCorpus.build(items = items(), notes = noteByIds(noteMetas().map { it.id }), files = fileMetas(), media = searchableMedia().filterNot { it.isTrashed }, videoIndexes = 各视频 readVideoSegmentIndex 的内存结果)`；语料只在内存中临时组装（笔记按 240 字分块、文件仅元数据、账号仅非敏感字段、媒体描述与视频片段文本），不写盘、不进 DomainMemory（无跨调用缓存），锁定后自然释放。
+- 两阶段域路由与低风险免确认（v1.14.0）：不新增存储文件、不改 `VaultFile`/备份格式；唯一新增持久化是 `SettingsStore` 的 SharedPreferences 布尔偏好 `ai_low_risk_auto_confirm`（默认 `false`，不参与备份导出）。
 - 备份：无视频时导出旧版单 JSON（图片密文 base64 放 `mediaArchives`）；含视频时导出 ZIP：`vault.json` + `media/<文件名>`（图片/视频/缩略图原始密文，流式写入）。
 - 导入：读前 4 字节判断 `PK\x03\x04` 走 ZIP 否则按 JSON；ZIP 内文件名白名单 `[A-Za-z0-9._-]{1,96}` 防路径穿越，`vault.json` 限 64 MiB；校验格式 + 用输入密码解封 VMK 成功后才**整体覆盖**当前保险箱与媒体目录，再以该密码解锁。
 
@@ -332,6 +333,7 @@ GCM 认证失败（`AEADBadTagException`）= 密码错误或密文被篡改；�
 - 笔记（v1.11.0）：`Note(id, title, content, tags, createdAt, updatedAt, deletedAt=0L)`（`isTrashed`、`charCount`、`toMeta()`、`preview()`）；`NoteMeta(id, title, tags, createdAt, updatedAt, deletedAt, charCount, preview)`；`NoteIndex(notes)`；`NoteFulltextIndex(version, updatedAt, postings: Map<token, List<noteId>>, tokensByNote: Map<noteId, List<token>>)`。
 - 文件（v1.12.0）：`FileEntry(id=UUID, name, folder="", mime="application/octet-stream", size=0L, addedAt, updatedAt, deletedAt=0L)`（`isTrashed`、`toMeta()`）；`FileMeta` 同字段（`addedAt/updatedAt` 默认 0）；`FileIndex(files)`；`FileFulltextIndex(version, updatedAt, postings: Map<token, List<fileId>>, tokensByFile: Map<fileId, List<token>>)`。
 - 本地 RAG（v1.13.0）：`KnowledgeKind { NOTE("笔记"), FILE("文件"), ACCOUNT("账号"), MEDIA("媒体") }`；`KnowledgeDoc(id, kind, refId, title, text, tags, updatedAt, folder, chunkIndex)`；`RagHit(doc, score, snippet, matchedTokens)`；`RagSource(kind, refId, title, snippet, folder, updatedAt)`（`VaultService.kt`，工具结果卡来源）；`RagIndex`（`LocalRag.kt` 内部索引结构）；`ResultCardData.Rag(answer, sources)`。
+- 两阶段域路由与低风险免确认（v1.14.0）：`ToolDomain(val label)`（`ACCOUNT("账号")/MEDIA("照片/视频")/NOTE("笔记")/FILE("文件")/RAG("资料问答")`）；`enum class ToolRisk(val label) { LOW("低风险"), MEDIUM("中风险"), HIGH("高风险") }`；`ToolSpec.risk: ToolRisk = if (readOnly) ToolRisk.LOW else ToolRisk.HIGH`（只读工具恒为 LOW，未显式标注的写工具默认 HIGH）；`DomainRouter`（`core/ai/action/DomainRouter.kt`，`object`，纯规则按域词典选域）；`ToolExecutor(..., autoApproveLowRisk: () -> Boolean = { false })` 与 `ToolExecutor.ACTION_AUTO_APPROVE = "auto_approve"`；`SettingsStore.aiLowRiskAutoConfirm`（key `ai_low_risk_auto_confirm`，默认 `false`）与 `VaultUiState.aiLowRiskAutoConfirm`。
 - UI 字段定义：`VaultItemFields.fieldsFor(item)` 按类型生成 `FieldSpec(key,label,value,secret,multiline,choices,canGenerate)`；`updateField` 写回；`searchableText` 供列表搜索（仅内存）。
 
 ### 6.7 `VaultViewModel`
@@ -663,6 +665,7 @@ GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=0 \
 15. 文件域（v1.12.0，JVM 无 Android 依赖）：`FileCipherTest`（6 个：清单往返且不含文件名/文件夹明文与随机 IV、回收站字段往返、错密钥/篡改/非 JSON 失败、全文索引往返且不含明文、清单/全文/笔记索引密文 AAD 互不可解、空索引往返）；`FileCryptoTest`（3 个：文件密文 SYV1 往返 + 随机块读取 + 尾部读取、`file:` 命名空间与视频密文互不可解 / 错密钥 / 错 fileId 拒绝、空文件）；`FileSearchTest`（10 个：文件名合法性、导入名清洗与超长保扩展名、文件夹归一（别名/斜杠/非法字符/30 字段/5 级/100 字）、导航辅助（folderLabel/parentFolder/childName/inFolder）、类型标签、文件名/文件夹/类型三类检索 + 英文大小写不敏感、打分排序与同分 fileId 升序 + 仅权重 2 词元生效、改名/移动清旧词元 + 重复 upsert 幂等、回收站移除与恢复/永久删除、超长查询截断）；`FileToolsTest`（16 个：搜索卡片与模型视图（type/size/updatedAt）、folder 范围与默认 limit 20、空结果提示、「加密文件」引导，改名先确认后执行且确认卡/审计/modelView 正确、取消不改动、回收站文件不可改名、移动（含多级文件夹）、根目录别名归一、目标缺失回执，删除进回收站与缺失 ID 文案、全部非法参数（缺 fileId/newName/folder/fileIds、非法字符、超长、非法 ID、超 50 项、limit 越界、不支持参数）均不触碰存储、一行式指令解析与路径样值拒绝、规划器对文件写工具强制确认、spec 指南与提示词规则）。
 16. 本地 RAG（v1.13.0，JVM 无 Android 依赖）：`LocalRagTest`（13 个：中英数混合分词与标点忽略、字符 bigram、中文关键词排序与片段、标题命中优于正文、标签命中召回、英文大小写不敏感与半词不命中、字符通道召回换位拼写、无关查询不召回、单字退回 unigram、每对象片段上限与 limit 夹取、同分排序、空输入与超长查询、空正文仅标题召回）；`KnowledgeCorpusTest`（8 个：长笔记分块与重叠、句边界断开、空正文与无标题、文件类型/文件夹与根目录、账号敏感字段（密码/完整卡号/证件号/OTP 密钥/SECRET 字段）绝不进入语料、各类型标题回退与安全笔记跳过、媒体描述/标签/视频片段文本、回收站/备注图跳过与超长截断）；`RagPromptsTest`（5 个：提示词规则与最多 5 条资料、单条资料截断与缺片段回退、摘录降级、cleanAnswer 前缀/代码围栏/控制符/引号/截断、问题清洗）；`RagToolsTest`（8 个：回答与 Rag 卡片/提示词/modelView 不回传正文、来源多类型与同 refId 去重、回答器异常或空白时降级、无命中与空语料不调模型、全部非法参数不触碰存储、limit 与默认 5、紧凑指令解析/路径样值拒绝/规划器按只读执行、spec 指南与 7 条示例裁剪）。
 17. 笔记域（v1.11.0，JVM 无 Android 依赖）：`NoteFulltextTest`（10 个：中文单字/双字权重与英文单词小写、检索加权排序与单字不误召回、标题/标签入索引、upsert 替换旧词元与 remove 清空 postings、回收站不入索引、超长截断至 4000 字、snippet 居中与省略号、derive/normalize 标题、标签清洗、正文规范化）；`NoteCipherTest`（6 个：笔记密文往返且不含明文、随机 IV、回收站字段往返、错密钥/错 noteId/篡改密文失败、索引与全文索引 AAD 互相隔离、空索引往返）；`NoteToolsTest`（12 个：新建确认后执行且确认卡/审计/模型视图不含正文、取消不写入、搜索卡片与片段、修改确认与目标标题、找不到笔记、删除进回收站与缺失 ID、参数校验、一行式指令含花括号与标签、正文允许路径样字符而标题不允许、规划器对笔记写工具强制确认）。
+18. 两阶段域路由与低风险免确认（v1.14.0，JVM 无 Android 依赖）：`DomainRouterTest`（4 个：14 条明确请求按域路由、长词条压过短词条重叠、歧义/无信号返回 null 走单阶段（含“我上周记的笔记是什么”“把文档中台的密码转给同事”“找一下有账号的照片”与空串）、英文关键词大小写不敏感）；`ActionPlannerRoutingTest`（12 个：MEDIA 域提示词只含 2 条工具说明行且不含跨域工具、RAG 域只暴露 `ask_vault`、歧义输入走全量单阶段提示词且 1 次调用、LOW 预算跳过路由仍走单阶段、各域提示词明显短于全量且工具更少（ACCOUNT 1 / MEDIA 2 / NOTE 4 / FILE 4 / RAG 1，长度 < 全量的 0.65）、域内提示词只带本域规则、域内解析失败用全量提示词重试一次、两次失败不再第三次调用、域内 unknown 直接追问不二次调用、域内超时按不可用兜底、域内示例按域选取且编号仍为 1~7、用户文本清洗）；`RouteBenchmarkTest`（1 个：14 条用例的理想模型对比，两阶段平均候选 3.3 vs 单阶段 12、平均提示词 646 字符 vs 1732、预期识别率 0.82 vs 0.43，每句仍 1 次调用）；`ToolExecutorTest` 新增 5 个（默认关闭仍出确认卡；开关打开时 `update_tags/add_to_album/rename_file` 直接执行并审计 `auto_approve/ok/AI/null`；MEDIUM/HIGH 写操作仍待确认；开关每次调用实时读取；免确认执行异常返回「执行失败：…」并审计 `auto_approve/error:`）；`ChatEngineTest` 新增 2 个（低风险免确认跳过确认卡落为 `EXECUTED`；非低风险写仍确认且只审计 `prepare`）；`ToolRegistryTest` 新增 1 个（仅 `update_tags/add_to_album/rename_file` 为 LOW 可免确认，其余写工具为 MEDIUM/HIGH）；`ActionPlannerBudgetTest` 的 HIGH 用例改为断言域内提示词、新增歧义输入回退全量用例。
 
 Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `androidTest` 用例；真机交互验证由用户完成。
 
@@ -703,13 +706,13 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 在 `MediaKind` 增加常量；`EncryptedMediaStore` 已有 `suffix` 与通用 `fileFor`；在 `VaultRepository` 增加对应 `add…FromUris` 与 `…Entries`；如需流式加密可复用 `VideoCrypto` 的分块思路；别忘了 `EncryptedMediaStore.delete`、备份打包/还原与 `Import` 清理分支。
 
 ### 新增 AI 工具（v1.10 起 spec 驱动）
-1. 在 `core/ai/tools/ToolRegistry.createDefault()` 中新增一个 `ToolSpec`：声明 `name/description/domain/keywords`、`argSchema`（参数名 → `ArgType`）、`readOnly/needConfirm/reversible`；需要时补充 `argMaxLengths / argChoices / argIntRanges / argListItemMax / argListMaxSize / allowPathLikeArgs / requiredArgs / validateArgs / guide`。
+1. 在 `core/ai/tools/ToolRegistry.createDefault()` 中新增一个 `ToolSpec`：声明 `name/description/domain/keywords`、`argSchema`（参数名 → `ArgType`）、`readOnly/needConfirm/reversible/risk`；需要时补充 `argMaxLengths / argChoices / argIntRanges / argListItemMax / argListMaxSize / allowPathLikeArgs / requiredArgs / validateArgs / guide`。
 2. 新域参数优先用 `ActionArgs.extra` + `withValue/text/items` 读写（或给 `ActionArgs` 加具名字段，但无需改解析器）；不要绕过 `VaultService` 直接碰路径、密钥或加密参数。
-3. 写工具必须 `readOnly=false, needConfirm=true`，通过 `resolveTargets` 返回受影响对象（`ToolTarget(id,label)`）并用 `confirmSummary` 生成确认卡文案；正文等长文本在 `auditExcludedArgs` 中排除审计。
+3. 写工具必须 `readOnly=false, needConfirm=true`，并显式标注 `risk`（v1.14.0 起）：仅「可逆、影响面小、目标明确」的写操作（如打标签、加相册、改名）可标 `ToolRisk.LOW` 并允许在用户开启「低风险写操作不再确认」时自动执行；新建/修改内容、移动、删除、清空、导入覆盖、新增个人信息一律 `MEDIUM` 或 `HIGH`，**必须保持人工确认**。通过 `resolveTargets` 返回受影响对象（`ToolTarget(id,label)`）并用 `confirmSummary` 生成确认卡文案；正文等长文本在 `auditExcludedArgs` 中排除审计。
 4. 仅执行阶段的工具（结果卡/确认卡触发）设 `plannerVisible=false, stage=EXECUTE`；规划阶段可用的工具设默认值并在 `guide` 给出简洁的一行说明（新工具会按注册表自动进入提示词）。
 5. 新资产域的存储与内存缓存：加密文件放 `store.rootDir` 对应子目录并采用「密文临时文件 + fsync + rename」原子写；内存缓存必须在 `VaultRepository` 的 `init` 块通过 `domainMemory.register("<domain>") { ... }` 登记清理动作；备份打包/导入与删除资产时的同步清理不要遗漏。
 6. 补 JVM 单测：工具参数校验（`ToolRegistryTest`）、规划解析（`ActionPlanParserTest/ActionPlannerTest` 可用自定义 `ToolRegistry` 注入只属于测试的 spec）、写操作确认与审计不泄漏（`ToolExecutorTest`）。
-7. 完整参考实现见 v1.11.0 笔记域与 v1.12.0 文件域：`core/model/{Note,FileDoc}.kt` + `core/{note,file}/…` + `VaultRepository` 对应域字段段 + `ToolRegistry` 4 个 `NOTE`/`FILE` 域 `ToolSpec` + `RepositoryVaultService` 覆盖 + `ui/{notes,files}/…Screens.kt` + 回收站/备份扩展；新增资产域按同一结构复制即可；只读检索型能力（如 v1.13.0 本地 RAG 的 `ask_vault`）可只加 `VaultService.knowledgeDocs()` 语料来源与一个只读 `ToolSpec`，不必新增持久化域。
+7. 完整参考实现见 v1.11.0 笔记域与 v1.12.0 文件域：`core/model/{Note,FileDoc}.kt` + `core/{note,file}/…` + `VaultRepository` 对应域字段段 + `ToolRegistry` 4 个 `NOTE`/`FILE` 域 `ToolSpec` + `RepositoryVaultService` 覆盖 + `ui/{notes,files}/…Screens.kt` + 回收站/备份扩展；新增资产域按同一结构复制即可；只读检索型能力（如 v1.13.0 本地 RAG 的 `ask_vault`）可只加 `VaultService.knowledgeDocs()` 语料来源与一个只读 `ToolSpec`，不必新增持久化域。若新域需要按域裁剪提示词（缩短候选工具），只需在 `ToolDomain` 加枚举并往 `DomainRouter.LEXICON` 补词典、往 `ActionPrompts.DOMAIN_RULES` 补一条域规则、为 `EXAMPLE_DOMAINS` 指定示例（v1.14.0 两阶段路由参考实现）。
 
 ### 其他应用复用本地 LLM
 1. 本地发布 `:llmcore` AAR（`./gradlew :llmcore:assembleRelease`，产物在 `llmcore/build/outputs/aar/`），或直接把 `llmcore/` 作为源码模块引入目标工程。
@@ -729,7 +732,8 @@ Android 仪器测试依赖已在 `build.gradle.kts` 声明但当前没有 `andro
 ```
 core/ai/action/ActionModels.kt      Intent、ActionArgs、ActionPlan、ActionDecision
 core/ai/action/ActionPlanParser.kt  严格 JSON 解析 + 白名单校验（只接受 3 个规划工具）
-core/ai/action/ActionPrompts.kt     few-shot 提示词（6 例，含「文档中台密码」短句）+ 重试提示词 + 用户文本清洗
+core/ai/action/ActionPrompts.kt     few-shot 示例（7 条）+ 全量/域内两种提示词构建 + 重试提示词 + 用户文本清洗
+core/ai/action/DomainRouter.kt      规则选域：按域词典（中文字数计分/英文小写包含）在有唯一最高分时返回域，否则 null（v1.14.0）
 core/ai/action/RulePlanner.kt       规则兜底规划器：模型误判 unknown/低置信度时把明显的账号查询还原为 search_accounts（剥离前后缀与停用词；写操作/媒体词不接管）
 core/ai/action/ActionPlanner.kt     ActionLlm 接口 + 规划决策（读取预算：maxTokens/超时/重试/few-shot；执行/追问/兜底）
 core/ai/AiSelfCheck.kt              本地 AI 性能自检档案、4 档预算映射（AiTier/AiBudget/AiDegradation）与运行时预算状态
@@ -737,9 +741,9 @@ core/ai/ItemExtraction.kt          ItemExtraction + 分类型提示词（账号/
 core/ai/ItemExtractor.kt           图片分步识别：判类型 → 按类型提取 → 账号可疑时补读标题+账号（读取预算超时）
 core/ai/ItemIntent.kt              聊天带图消息的新增意图规则（排除加标签/相册/删除等媒体操作）
 core/ai/tools/VaultService.kt       领域门面接口（UI 与 AI 共用；AI 只能通过它访问存储）
-core/ai/tools/ToolModels.kt         ToolSpec/ToolDomain/ToolStage/PendingAction/ResultCardData/ToolOutput
-core/ai/tools/ToolRegistry.kt       6 个工具（3 个可规划：search_accounts/search_media/update_tags；仅结果卡触发的 add_to_album/trash_media；仅聊天图片触发的 create_account）
-core/ai/tools/ToolExecutor.kt       只读直接执行；写操作先待确认，confirm 后二次校验再执行
+core/ai/tools/ToolModels.kt         ToolSpec/ToolDomain/ToolRisk/ToolStage/PendingAction/ResultCardData/ToolOutput
+core/ai/tools/ToolRegistry.kt       15 个工具（12 个可规划：search_accounts/search_media/update_tags/search_notes/create_note/update_note/delete_note/search_files/rename_file/move_file/delete_file/ask_vault；仅结果卡触发的 add_to_album/trash_media；仅聊天图片触发的 create_account）
+core/ai/tools/ToolExecutor.kt       只读直接执行；低风险写操作在开关开启时免确认执行（审计 auto_approve）；其余写操作先待确认，confirm 后二次校验再执行
 core/ai/tools/Audit.kt              AuditEntry/AuditFile/AuditLog/InMemoryAuditLog
 core/ai/tools/RepositoryVaultService.kt  用 VaultRepository 实现 VaultService
 core/ai/tools/RepositoryAuditLog.kt      审计落盘实现
@@ -747,7 +751,7 @@ core/ai/chat/ChatEngine.kt          handle / prepareAction / confirm / cancel �
 ui/chat/ChatViewModel.kt / ChatScreen.kt 聊天首屏状态与界面
 ```
 
-AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`、`aiRuntime`（`AiBudgetState`）、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`，`budgetProvider` 读取 `aiRuntime.budget`）、`chatEngine`。
+AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecutor`（v1.14.0 起注入 `autoApproveLowRisk = { settings.aiLowRiskAutoConfirm }`，每次执行实时读取开关）、`aiRuntime`（`AiBudgetState`）、`actionPlanner`（用 `LocalLlm.generateText` 适配 `ActionLlm`，`budgetProvider` 读取 `aiRuntime.budget`）、`chatEngine`。
 
 ### 13.2 ActionPlan JSON schema
 
@@ -765,22 +769,22 @@ AppContainer 注册：`vaultService`、`auditLog`、`toolRegistry`、`toolExecut
 - 规划白名单：`search_accounts`（query/tag/limit）、`search_media`（mediaType/query/timeRange/albumId/tags/limit）、`update_tags`（mediaIds/add/remove）；`add_to_album`、`trash_media` 只允许由结果卡/确认卡触发，模型不能规划。
 - 参数名含 path/file/dir/uri/url/key/secret/password/token/vmk/kek/salt/iv/nonce/cipher/keystore 一律拒绝；值禁止 `content://`、`file://`、`/storage/`、`/sdcard/`、`/data/`、`/system/`、反斜杠。`limit` 1..50，`mediaType` photo/video/any，`timeRange` today/last_week/last_month/last_year/all，标签 ≤20 个且每个 ≤20 字，`mediaIds` 形如 `[A-Za-z0-9._:-]{1,64}`。
 - 解析器兼容剥离 Markdown ```json 代码块与前后解释文字；任何异常返回 `PlanParseResult.Failure` 不抛出。
-- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。v1.9.1 起模型对明显的账号查询误判 `UNKNOWN` 或低置信度时，`RulePlanner` 按规则还原为 `search_accounts`（如「文档中台密码」「个人信息里面文档中台密码」→ query=「文档中台」）；含修改/删除/转账/导出等写操作或照片/视频/标签等媒体词时不接管，仍走追问。`ToolRegistry` 规范化 `search_accounts.query` 时同样剥离「密码/账号/帮我查一下」等非关键词，避免整句塞进 query 检索不到标题。
+- ActionPlanner：首次解析失败会用「重试提示词」再问一次；两次都失败→`Fallback`（模型不可用/解析失败时给兜底文案与人工入口）；`UNKNOWN`、低置信度→`Clarify` 追问，不猜。v1.9.0 起改为按 `AiBudgetState` 的预算执行：`maxTokens` 为输出上限，`timeoutMs` 为单次推理超时（`withTimeout`，超时也走兜底），`retries` 为解析失败后的重试次数（低频档为 0，只尝试一次），`fewShotCount` 决定 `ActionPrompts` 携带的示例数量；预算为「不可用」时不调用模型，直接返回规则兜底文案。v1.9.1 起模型对明显的账号查询误判 `UNKNOWN` 或低置信度时，`RulePlanner` 按规则还原为 `search_accounts`（如「文档中台密码」「个人信息里面文档中台密码」→ query=「文档中台」）；含修改/删除/转账/导出等写操作或照片/视频/标签等媒体词时不接管，仍走追问。`ToolRegistry` 规范化 `search_accounts.query` 时同样剥离「密码/账号/帮我查一下」等非关键词，避免整句塞进 query 检索不到标题。v1.14.0 起为两阶段路由：`ActionPlanner.plan` 在 `RulePlanner` 快路径之后、调模型之前用 `DomainRouter.routeByRules(input)` 选域；选中的域（且预算档不是 LOW）走 `planWithinDomain`——`ActionPrompts.buildDomainUserPrompt` 只列该域 2~4 个工具、仅该域规则与 2~3 条域内示例，解析失败时 `retryWithFullPrompt` 用全量提示词 `buildRetryPrompt` 重试一次；无信号/并列或 LOW 档走 `planSingleStage`（全量提示词，行为与旧版一致）；域内 `unknown`/低置信度直接 `Clarify` 不二次调用。最坏调用次数与 v1.13.0 相同。
 
 ### 13.3 工具注册与新增工具
 
-每个工具是一个 `ToolSpec`：`name/description/domain/keywords/argSchema/readOnly/needConfirm/reversible/plannerVisible/stage/execute`。`execute: suspend (ActionArgs, VaultService) -> ToolExecution`，只允许调用 `VaultService`，不得接触 `File`、密钥或加密参数。
+每个工具是一个 `ToolSpec`：`name/description/domain/keywords/argSchema/readOnly/needConfirm/reversible/risk/plannerVisible/stage/execute`。`execute: suspend (ActionArgs, VaultService) -> ToolExecution`，只允许调用 `VaultService`，不得接触 `File`、密钥或加密参数。`risk: ToolRisk`（v1.14.0）默认 `if (readOnly) LOW else HIGH`；当前 LOW = `update_tags/add_to_album/rename_file`，MEDIUM = `create_note/update_note/move_file`，HIGH = `delete_note/delete_file/trash_media/create_account`。
 
 新增工具步骤：
 1. 在 `ToolRegistry.companion` 增加常量名与 `normalize…Args` 校验（只接受白名单字段并做范围限制）；
-2. 在 `createDefault()` 追加 `ToolSpec`（只读 `readOnly=true`；写操作 `readOnly=false, needConfirm=true`，可撤销的设 `reversible=true`）；规划阶段可用的工具保持 `plannerVisible=true`（默认值，会自动进入提示词与参数白名单），仅由结果卡/确认卡触发的工具设 `plannerVisible=false, stage=EXECUTE`（模型无法点名）；具体实现见 12 节「新增 AI 工具」与 v1.11.0 笔记域参考实现；
+2. 在 `createDefault()` 追加 `ToolSpec`（只读 `readOnly=true`；写操作 `readOnly=false, needConfirm=true`，可撤销的设 `reversible=true`，并显式给出 `risk`）；规划阶段可用的工具保持 `plannerVisible=true`（默认值，会自动进入提示词与参数白名单），仅由结果卡/确认卡触发的工具设 `plannerVisible=false, stage=EXECUTE`（模型无法点名）；具体实现见 12 节「新增 AI 工具」与 v1.11.0 笔记域参考实现；
 3. 在 `VaultService` 增加领域方法（参数只用 ID、查询词、标签、时间范围、limit、mediaType 等非敏感字段），并在 `RepositoryVaultService` 用带过滤的 `VaultRepository` 方法实现（不要暴露文件路径）；
 4. 在 `ToolRegistry` 的 `execute…` 返回 `modelView`（只含安全字段的 JSON 字符串）+ `card: ResultCardData`（uiView）+ `text`（会进入聊天文本，禁止包含密码）；
 5. 在 `ToolRegistryTest` / `ToolExecutorTest` 增加白名单、范围、确认、审计用例，在 `ChatScreen` 为新的 `ResultCardData` 变体增加卡片渲染。
 
 ### 13.4 确认与审计流程
 
-1. `ToolExecutor.invoke(tool, args, actor)`：`registry.validate` 失败→审计 `invalid` + 可读错误；`spec.readOnly`→执行并审计 `execute/ok`，返回 `modelView + uiView`；写工具→生成 `PendingAction`（`confirmationId`、摘要、`affectedIds/affectedLabels`、`reversible`、10 分钟 TTL），审计 `prepare/pending_confirm`，返回 `pending`（确认卡），**不执行**。
+1. `ToolExecutor.invoke(tool, args, actor)`：`registry.validate` 失败→审计 `invalid` + 可读错误；`spec.readOnly`→执行并审计 `execute/ok`，返回 `modelView + uiView`；v1.14.0 起再判 `canAutoApprove(spec)`（`!readOnly && needConfirm && risk == LOW && autoApproveLowRisk()`）→ `executeAutoApproved`：直接执行，成功审计 `auto_approve/ok`（`actor=AI`、`confirmationId=null`），返回文本带「已免确认直接执行（低风险）：…」；异常审计 `auto_approve/error:原因` 并返回「执行失败：…」；其余写工具→生成 `PendingAction`（`confirmationId`、摘要、`affectedIds/affectedLabels`、`reversible`、10 分钟 TTL），审计 `prepare/pending_confirm`，返回 `pending`（确认卡），**不执行**。
 2. 用户点「确认执行」→ `ToolExecutor.confirm(confirmationId, MANUAL)`：一次性取出（重复确认报「确认已失效或不存在」）；过期→审计 `expired`；再次 `validate` 白名单与参数；执行；成功审计 `confirm/ok`，失败审计 `confirm/error`。
 3. 用户点「取消」→ `ToolExecutor.cancel` 只移除待确认项并审计 `cancel/cancelled`。
 4. 审计条目字段：`timestamp/actor(AI|MANUAL|SYSTEM)/tool/action/argsSummary/objectIds/result/confirmationId`。`argsSummary` 来自 `ActionArgs.summary()`，只含白名单参数；`result` 为 `ok/pending_confirm/cancelled/expired/invalid:原因/error:原因`。**任何字段都不写入密码、卡号、证件号或密钥**。
@@ -976,3 +980,15 @@ M1 需要模型生成 ActionPlan 文本，而原 `llmcore` 只暴露多模态 `d
 - **提示词与规划**：`ActionPrompts.buildToolGuide` 新增问资料规则；`FEW_SHOT_EXAMPLES` 7 条（1 账号、2 照片、3 记笔记、4 `ask_vault|question=报销流程`、5 找文件、6 加标签、7 unknown）；`ActionModels.Intent.ASK_VAULT`；`ActionPlanner` 未知工具与 `clarifyQuestion` 新增 ask_vault 文案；`RulePlanner` 不接管问资料请求（无账号/媒体关键词，含写词亦不接管）。
 - **UI**：`ChatScreen.MessageItem` 的 `when (card)` 新增 `ResultCardData.Rag → RagCard(answer, sources, onOpenNote, onOpenItem, onOpenFile)`；`RagCard` + `RagSourceRow`（按 `KnowledgeKind` 决定可点击与跳转：NOTE → `onOpenNote(refId)`、FILE → `onOpenFile(FileSummary(id=refId, name=title, folder=folder))`、ACCOUNT → `onOpenItem(refId)`、MEDIA 不可点）；欢迎语更新；未新增路由与 ViewModel 状态（`ResultCardData.Rag` 随 `ChatTurn.cards` 进入聊天消息，不写入聊天历史正文）。
 - **测试与构建**：`LocalRagTest`(13)、`KnowledgeCorpusTest`(8)、`RagPromptsTest`(5)、`RagToolsTest`(8)；`FakeVaultService.knowledgeDocs/knowledgeDocsCalls`；`ToolRegistryTest` 15 工具 / 12 `plannerVisible`；`testDebugUnitTest` **286/286** 通过；`assembleRelease` 成功，APK versionCode 30 / 1.13.0（13,735,095 字节，SHA-256 `ab26fb9c3f2b6c3f9f892a7ab7dfa1b14d1c0177f1f488b342dc07f12b44c1b0`），权限无新增。
+
+### 14.16 两阶段域路由与低风险免确认（v1.14.0）
+
+- **规则选域**：`core/ai/action/DomainRouter.kt`——`object DomainRouter`；`LEXICON: Map<ToolDomain, List<String>>`：ACCOUNT（账号/帐号/密码/用户名/登录名/登陆名/账户/帐户/网站/网址/平台/登录/登陆/银行卡/条目/password/account）、MEDIA（照片/图片/视频/相册/媒体/标签/打标签/标记/缩略图/拍/photo/video/album/tag）、NOTE（笔记/记一下/帮我记/记一条/记下来/记个/写笔记/新建笔记/记录一下/备忘/note）、FILE（文件/文件夹/文档/目录/改名/重命名/移动到/移到/挪到/file/folder/rename）、RAG（资料/记过/记的/写过/之前说/之前写/之前提/笔记里/记录里/资料里/问答/rag）；`routeByRules(userText): ToolDomain?` 转小写后对每个域按命中词条的**字数**求和（“笔记里”3 > “笔记”2；英文按 `contains`），仅有唯一最高分且 >0 时返回该域，无信号或并列返回 null（走单阶段），零模型开销、不做模型域分类。
+- **提示词**：`ActionPrompts`——`DOMAIN_RULES`（5 条域规则，全量时全部携带，域内只带本域一条）；`buildToolGuide(registry, domain: ToolDomain? = null)`（null 为全量；域内抬头“用户的话属于「${domain.label}」类，只从下面工具里选一个…”，末尾未知工具文案用 `UNKNOWN_DOMAIN_LINE`）；`FEW_SHOT_EXAMPLES` 7 条与编号 1~7 不变，`EXAMPLE_DOMAINS = [ACCOUNT, MEDIA, NOTE, RAG, FILE, MEDIA, null]`，`examplesFor(domain, count)` 取域内示例在前再补 unknown 示例后按 `fewShotCount` 截取（MEDIA→[2,6,7]、RAG→[4,7]、ACCOUNT→[1,7]、NOTE→[3,7]、FILE→[5,7]）；`buildDomainUserPrompt(userText, domain, fewShotCount, registry)`；`buildUserPrompt/buildRetryPrompt/RETRY_HINT/sanitizeUserText` 行为不变。
+- **规划流程**：`ActionPlanner.plan`——不可用→空输入→`RulePlanner.fallback` 快路径→`domain = if (budget.tier == AiTier.LOW) null else DomainRouter.routeByRules(input)`→`planWithinDomain`（域内提示词，失败用全量 `buildRetryPrompt` 重试一次，`retries<=0` 时只试一次）或 `planSingleStage`（全量提示词；LOW 档不路由）；域内 `unknown`/低置信度直接 `Clarify` 不二次调用；`unavailableFallback` 等兜底逻辑不变。
+- **风险分级**：`ToolModels.kt`——`ToolDomain(val label)`、`enum class ToolRisk(val label) { LOW("低风险"), MEDIUM("中风险"), HIGH("高风险") }`、`ToolSpec.risk: ToolRisk = if (readOnly) LOW else HIGH`；`ToolRegistry` 标注：LOW=`update_tags/add_to_album/rename_file`，MEDIUM=`create_note/update_note/move_file`，HIGH=`delete_note/delete_file/trash_media/create_account`，只读工具全部天然 LOW。
+- **低风险免确认**：`ToolExecutor(..., autoApproveLowRisk: () -> Boolean = { false })`——`canAutoApprove(spec) = !spec.readOnly && spec.needConfirm && spec.risk == ToolRisk.LOW && autoApproveLowRisk()`；`executeAutoApproved` 走 `resolveTargets/confirmSummary` → `spec.execute`（异常审计 `auto_approve/error:…` 并返回 `ToolOutput(ok=false, text="执行失败：…")`）→ 审计 `action=auto_approve`、`actor=AI`、`result="ok"`、`confirmationId=null`、`objectIds=affectedIds+createdId` → `ToolOutput(ok=true, modelView, uiView=card, text="已免确认直接执行（低风险）：…")`；开关默认关闭，关闭时行为与 v1.13.0 完全一致。
+- **设置与状态**：`SettingsStore.aiLowRiskAutoConfirm`（key `ai_low_risk_auto_confirm`，默认 `false`）；`AppContainer.toolExecutor` 注入 `{ settings.aiLowRiskAutoConfirm }`；`VaultUiState.aiLowRiskAutoConfirm` + `VaultViewModel.setAiLowRiskAutoConfirm(enabled)`；`SettingsScreen(onAiLowRiskAutoConfirmChange)` 新增「AI 写操作确认」`SectionCard`：标题「低风险写操作不再确认」，说明打标签/加相册/改名直接执行并标记 `auto_approve`，删除、新建/修改笔记、移动文件、新增个人信息仍需确认。
+- **测试与基准**：`DomainRouterTest`(4)、`ActionPlannerRoutingTest`(12)、`RouteBenchmarkTest`(1)、`ToolExecutorTest` +5、`ChatEngineTest` +2、`ToolRegistryTest` +1，`ActionPlannerBudgetTest` HIGH 用例改为域内提示词并新增歧义回退用例；`testDebugUnitTest` **312/312** 通过（0 failures / 0 errors / 0 skipped）。`RouteBenchmarkTest` 为理想模型 + 固定误选假设 `CONFUSION=0.12` 的 JVM 量化（非真机准确率）：14 条用例平均候选工具 3.3 vs 12、平均提示词 646 字符 vs 1732、预期识别率 0.82 vs 0.43，两阶段每句仍只 1 次调用；`println` 输出 `ROUTE_BENCH n=14 singleAvgChars=1732 twoStageAvgChars=646 singleCandidates=12 twoStageAvgCandidates=3.3 singleExpectedAcc=0.43 twoStageExpectedAcc=0.82 calls=14`。
+- **未做/待验证**：0.8B 模型在域内短提示词下的真实选对率与首 token 耗时未在真机量化；聊天历史卡片引用恢复（原 v1.14.0 备选）顺延后续。
+- **构建**：`assembleRelease` 成功，APK versionCode 31 / 1.14.0（13,751,475 字节，SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`），权限仍为 `READ_MEDIA_IMAGES/READ_MEDIA_VIDEO/READ_EXTERNAL_STORAGE(≤32)/WRITE_EXTERNAL_STORAGE(≤28)/DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，无网络权限；签名证书 SHA-256 `fe400d117636797e8d53b342a7970241a78989d2a0304f4f3b6300e2d69cc21e` 不变。
