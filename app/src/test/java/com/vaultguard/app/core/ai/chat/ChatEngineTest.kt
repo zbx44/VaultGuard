@@ -160,6 +160,8 @@ class ChatEngineTest {
         assertEquals(ChatTurnKind.CLARIFY, turn.kind)
         assertTrue(turn.text.isNotBlank())
         assertTrue(turn.cards.isEmpty())
+        // 低置信度的明确保险箱意图仍走追问（不转自由对话）
+        assertFalse(turn.unknownIntent)
     }
 
     @Test
@@ -169,6 +171,8 @@ class ChatEngineTest {
         )
         val turn = engine.handle("帮我订机票")
         assertEquals(ChatTurnKind.CLARIFY, turn.kind)
+        // 模型判 unknown 时标记给主聊天转为自由对话
+        assertTrue(turn.unknownIntent)
     }
 
     @Test

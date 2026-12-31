@@ -265,6 +265,33 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
 
     private suspend fun allowedIds(): Set<String> = repository.searchableMedia().map { it.id }.toSet()
 
+    // ---------------- 聊天附件问答（v1.17） ----------------
+
+    override suspend fun fileText(id: String): FileText? {
+        val meta = repository.fileMetaByIds(listOf(id)).firstOrNull() ?: return null
+        val view = runCatching { repository.previewFile(id) }.getOrNull()
+            ?: return FileText(id = meta.id, name = meta.name, readable = false, message = "无法读取文件内容")
+        if (!view.viewable) {
+            return FileText(
+                id = meta.id,
+                name = meta.name,
+                readable = false,
+                message = view.message ?: "这类文件暂不支持提取文字"
+            )
+        }
+        val text = view.text.trim()
+        if (text.isEmpty()) {
+            return FileText(id = meta.id, name = meta.name, readable = false, message = "文件里没有可提取的文字")
+        }
+        return FileText(id = meta.id, name = meta.name, text = text, readable = true)
+    }
+
+    override suspend fun mediaImageBytes(id: String): ByteArray? {
+        val active = repository.mediaByIds(listOf(id)).firstOrNull() ?: return null
+        if (active.isVideo || active.isTrashed || active.isNoteImage) return null
+        return runCatching { repository.readMediaBytes(id) }.getOrNull()
+    }
+
     /** 可检索的非敏感字段；完整卡号只取后四位，密码/证件号/OTP 密钥一律不参与匹配 */
     private fun searchableText(item: VaultItem): String = buildList {
         add(item.title)

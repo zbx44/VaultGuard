@@ -164,10 +164,15 @@ private fun HistoryRow(entry: StoredChatMessage, time: String) {
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (entry.hasImage) {
+                val tag = when {
+                    entry.attachmentLabel.isNotBlank() -> "· ${entry.attachmentLabel}"
+                    entry.hasImage -> "· 含图片"
+                    else -> ""
+                }
+                if (tag.isNotEmpty()) {
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "· 含图片",
+                        text = tag,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

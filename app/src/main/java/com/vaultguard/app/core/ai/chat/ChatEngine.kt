@@ -3,6 +3,7 @@ package com.vaultguard.app.core.ai.chat
 import com.vaultguard.app.core.ai.action.ActionArgs
 import com.vaultguard.app.core.ai.action.ActionDecision
 import com.vaultguard.app.core.ai.action.ActionPlanner
+import com.vaultguard.app.core.ai.action.Intent
 import com.vaultguard.app.core.ai.tools.AuditActor
 import com.vaultguard.app.core.ai.tools.PendingAction
 import com.vaultguard.app.core.ai.tools.ResultCardData
@@ -18,7 +19,12 @@ data class ChatTurn(
     val pending: PendingAction? = null,
     val kind: ChatTurnKind = ChatTurnKind.REPLY,
     /** 新建对象（create_account）的 ID，供 UI 在确认后附加图片备注等 */
-    val createdId: String? = null
+    val createdId: String? = null,
+    /**
+     * 模型明确判断这句话与保险箱无关（unknown / 未识别为任何工具）。
+     * v1.17 起主聊天在规则命中保险箱意图、但模型判 unknown 时转为大模型自由对话。
+     */
+    val unknownIntent: Boolean = false
 )
 
 /**
@@ -38,7 +44,11 @@ class ChatEngine(
                     ?: return ChatTurn("我还不太确定你想做什么，可以换个说法再试。", kind = ChatTurnKind.CLARIFY)
                 toTurn(executor.invoke(tool, plan.args, AuditActor.AI))
             }
-            is ActionDecision.Clarify -> ChatTurn(decision.question, kind = ChatTurnKind.CLARIFY)
+            is ActionDecision.Clarify -> {
+                val plan = decision.plan
+                val unknown = plan == null || plan.intent == Intent.UNKNOWN
+                ChatTurn(decision.question, kind = ChatTurnKind.CLARIFY, unknownIntent = unknown)
+            }
             is ActionDecision.Fallback -> ChatTurn(decision.message, kind = ChatTurnKind.FALLBACK)
         }
     }

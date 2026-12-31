@@ -120,6 +120,8 @@ fun ChatScreen(
     onAttachImage: (Uri, File?) -> Unit,
     onClearAttachment: () -> Unit,
     onOpenPhotoPicker: () -> Unit,
+    onOpenVaultImagePicker: () -> Unit,
+    onOpenVaultFilePicker: () -> Unit,
     onOpenHistory: () -> Unit,
     onConfirm: (Long) -> Unit,
     onCancel: (Long) -> Unit,
@@ -269,8 +271,10 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "我可以在不联网的前提下帮你找账号、找笔记、找文件、找照片/视频，也能根据你记过的资料回答问题、记笔记、识别照片并保存为个人信息条目。" +
-                                    "涉及修改的操作都会先给出确认卡，你点了确认才会执行；密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
+                                text = "你可以直接和我聊天，也可以让我找账号、找笔记、找文件、找照片/视频、记笔记、识别照片并保存为个人信息条目，" +
+                                    "或者点输入框左侧「+」从加密相册选图片、从加密文件选文件，就图片或文件内容直接向我提问。" +
+                                    "操作保险箱内容的请求按原有流程处理，涉及修改都会先给出确认卡；其他问题由本地模型直接回答（会参考前 3 次对话）。" +
+                                    "密码等敏感内容只在账号卡里展示，不会出现在聊天文字中。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -325,7 +329,7 @@ fun ChatScreen(
         }
 
         if (aiAvailable) {
-        // 已选图片预览（发送前可移除）
+        // 已选附件预览（发送前可移除）：本地/加密相册图片显示缩略图，加密文件显示文件图标与名称
         state.attachment?.let { attachment ->
             Row(
                 modifier = Modifier
@@ -333,32 +337,51 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    bitmap = attachment.preview,
-                    contentDescription = "待发送的图片",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                )
+                val preview = attachment.preview
+                if (preview != null) {
+                    Image(
+                        bitmap = preview,
+                        contentDescription = "待发送的图片",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                } else {
+                    IconTile(
+                        icon = if (attachment.isImage) Icons.Rounded.Image else Icons.Rounded.InsertDriveFile,
+                        size = 52.dp,
+                        iconSize = 24.dp,
+                        container = MaterialTheme.colorScheme.primaryContainer,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "已选择图片，输入指令后发送（如：把这个加到个人信息）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = attachment.displayLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (attachment.detail.isNotBlank()) {
+                        Text(
+                            text = "所在位置：${attachment.detail}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(onClick = onClearAttachment) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "移除图片",
+                        contentDescription = "移除附件",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
 
-        // 输入框（左侧「+」选择照片/拍照，右侧发送）；本地 AI 不可用时关闭入口
+        // 输入框（左侧「+」选择照片/拍照/加密相册图片/加密文件，右侧发送）；本地 AI 不可用时关闭入口
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -372,7 +395,7 @@ fun ChatScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "添加照片",
+                        contentDescription = "添加附件",
                         tint = if (state.thinking) {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                         } else {
@@ -385,7 +408,35 @@ fun ChatScreen(
                     onDismissRequest = { attachMenu = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("选择照片") },
+                        text = { Text("从加密相册选择") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            attachMenu = false
+                            onOpenVaultImagePicker()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("从加密文件选择") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.InsertDriveFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            attachMenu = false
+                            onOpenVaultFilePicker()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("从系统相册选择照片") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoLibrary,
@@ -423,7 +474,7 @@ fun ChatScreen(
                 value = state.input,
                 onValueChange = onInputChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("发消息，或点 + 选照片后说：加到个人信息") },
+                placeholder = { Text("发消息、直接提问，或点 + 选图片/文件问答") },
                 maxLines = 3,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -529,7 +580,22 @@ private fun MessageItem(
                                     .size(120.dp)
                                     .clip(RoundedCornerShape(10.dp))
                             )
+                            if (message.attachmentLabel.isNotBlank() && message.attachmentLabel != "图片") {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "（${message.attachmentLabel}）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
+                        } else if (message.attachmentLabel.isNotBlank()) {
+                            Text(
+                                text = "（${message.attachmentLabel}）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                            )
+                            Spacer(Modifier.height(2.dp))
                         } else if (message.hasImage) {
                             Text(
                                 text = "（图片）",

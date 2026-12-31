@@ -14,7 +14,9 @@ data class StoredChatMessage(
     val kind: String = ChatTurnKind.REPLY.name,
     val timestamp: Long = 0L,
     /** 该条用户消息是否附带图片（图片本身不落盘，只保留标记） */
-    val hasImage: Boolean = false
+    val hasImage: Boolean = false,
+    /** 附件来源标签（如「加密相册图片·xxx」「加密文件·xxx」；空串表示无附件），v1.17 */
+    val attachmentLabel: String = ""
 )
 
 @Serializable

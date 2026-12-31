@@ -52,10 +52,20 @@ class VideoIndexManager(
     private var currentVideoId: String? = null
     private var locked = false
 
+    /**
+     * 会话代数（v1.17）：每次锁定/解锁递增。锁定时启动的异步收尾任务会记录当时的代数，
+     * 若用户很快重新解锁导致代数变化，旧任务不再清空/覆盖新会话的内存索引状态
+     * （修复「锁定瞬间解锁后已完成索引从界面消失、被迫重新索引」的偶发问题）。
+     */
+    @Volatile
+    private var epoch = 0L
+
     /** 从加密存储读取全部索引同步到内存（解锁/刷新时调用） */
     fun refreshFromStore() {
+        val token = epoch
         scope.launch {
             val all = runCatching { store.list() }.getOrDefault(emptyList())
+            if (locked || token != epoch) return@launch
             _indexes.value = all.associateBy { it.videoId }
         }
     }
@@ -139,24 +149,32 @@ class VideoIndexManager(
      */
     fun onLocked() {
         locked = true
+        epoch++
+        val token = epoch
         val job = workerJob
         val current = currentVideoId
-        job?.cancel()
         workerJob = null
         currentVideoId = null
+        // 内存视图同步清空（不经过异步协程，避免锁定后界面仍短暂残留索引内容）
+        _indexes.value = emptyMap()
+        job?.cancel()
         scope.launch {
             queueMutex.withLock { queue.clear() }
             if (current != null && job != null) runCatching { job.join() }
-            if (current != null) markPaused(current, byUser = false)
-            _indexes.value = emptyMap()
+            // 已重新解锁：本次旧会话的收尾不再触碰新会话的状态
+            if (token != epoch || !locked) return@launch
+            if (current != null) markPaused(current, byUser = false, publish = false)
         }
     }
 
     /** 解锁后调用：加载索引状态并自动续跑未完成且非用户主动暂停的任务（从 processedUntilMs 继续） */
     fun onUnlocked() {
         locked = false
+        epoch++
+        val token = epoch
         scope.launch {
             val all = runCatching { store.list() }.getOrDefault(emptyList())
+            if (locked || token != epoch) return@launch
             _indexes.value = all.associateBy { it.videoId }
             all.filter { it.isResumableAfterUnlock && it.videoId !in pausedByUser }
                 .sortedBy { it.updatedAt }
@@ -262,7 +280,8 @@ class VideoIndexManager(
                                 }
                                 locked || interruptedId in pausedByUser -> markPaused(
                                     interruptedId,
-                                    byUser = interruptedId in pausedByUser && !locked
+                                    byUser = interruptedId in pausedByUser && !locked,
+                                    publish = !locked
                                 )
                             }
                         }
@@ -304,20 +323,21 @@ class VideoIndexManager(
         currentVideoId = null
     }
 
-    private suspend fun markPaused(videoId: String, byUser: Boolean) = withContext(NonCancellable) {
-        val saved = runCatching { store.load(videoId) }.getOrNull() ?: return@withContext
-        if (saved.status == VideoIndexStatus.COMPLETED || saved.status == VideoIndexStatus.FAILED) {
-            updateState(videoId, saved)
-            return@withContext
+    private suspend fun markPaused(videoId: String, byUser: Boolean, publish: Boolean = true) =
+        withContext(NonCancellable) {
+            val saved = runCatching { store.load(videoId) }.getOrNull() ?: return@withContext
+            if (saved.status == VideoIndexStatus.COMPLETED || saved.status == VideoIndexStatus.FAILED) {
+                if (publish) updateState(videoId, saved)
+                return@withContext
+            }
+            val paused = saved.copy(
+                status = VideoIndexStatus.PAUSED,
+                pausedByUser = byUser,
+                updatedAt = clock()
+            )
+            runCatching { store.save(paused) }
+            if (publish) updateState(videoId, paused)
         }
-        val paused = saved.copy(
-            status = VideoIndexStatus.PAUSED,
-            pausedByUser = byUser,
-            updatedAt = clock()
-        )
-        runCatching { store.save(paused) }
-        updateState(videoId, paused)
-    }
 
     private fun updateState(videoId: String, index: VideoSegmentIndex?) {
         _indexes.value = if (index == null) _indexes.value - videoId else _indexes.value + (videoId to index)

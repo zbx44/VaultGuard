@@ -65,6 +65,8 @@ import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.ui.chat.ChatHistoryScreen
 import com.vaultguard.app.ui.chat.ChatPhotoPickerScreen
 import com.vaultguard.app.ui.chat.ChatScreen
+import com.vaultguard.app.ui.chat.ChatVaultFilePickerScreen
+import com.vaultguard.app.ui.chat.ChatVaultImagePickerScreen
 import com.vaultguard.app.ui.chat.ChatViewModel
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
@@ -117,13 +119,15 @@ private sealed interface Route {
     data object UcImport : Route
     data object ChatHistory : Route
     data object ChatPhotoPicker : Route
+    data object ChatVaultImages : Route
+    data object ChatVaultFiles : Route
     data object AuditLog : Route
     data object OrganizeAlbum : Route
 }
 
 private fun Route.parent(): Route? = when (this) {
     Route.Unlock, Route.Home -> null
-    Route.List, Route.Notes, Route.Files, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
+    Route.List, Route.Notes, Route.Files, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker, Route.ChatVaultImages, Route.ChatVaultFiles -> Route.Home
     Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
     Route.AuditLog -> Route.Settings
     is Route.FilePreview -> if (fromChat) Route.Home else Route.Files
@@ -158,6 +162,8 @@ private fun Route.title(): String = when (this) {
     Route.UcImport -> "导入 UC 视频"
     Route.ChatHistory -> "聊天记录"
     Route.ChatPhotoPicker -> "选择照片"
+    Route.ChatVaultImages -> "从加密相册选择"
+    Route.ChatVaultFiles -> "从加密文件选择"
     Route.AuditLog -> "最近操作"
 }
 
@@ -381,6 +387,8 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onAttachImage = { uri, tempFile -> chatViewModel.attachImage(uri, tempFile) },
                     onClearAttachment = { chatViewModel.clearAttachment() },
                     onOpenPhotoPicker = { route = Route.ChatPhotoPicker },
+                    onOpenVaultImagePicker = { route = Route.ChatVaultImages },
+                    onOpenVaultFilePicker = { route = Route.ChatVaultFiles },
                     onOpenHistory = { route = Route.ChatHistory },
                     onConfirm = { chatViewModel.confirm(it) },
                     onCancel = { chatViewModel.cancel(it) },
@@ -433,6 +441,25 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                 Route.ChatPhotoPicker -> ChatPhotoPickerScreen(
                     onPick = { uri ->
                         chatViewModel.attachImage(uri, null)
+                        route = Route.Home
+                    },
+                    onMessage = { viewModel.showToast(it) }
+                )
+
+                Route.ChatVaultImages -> ChatVaultImagePickerScreen(
+                    loadImages = { chatViewModel.loadVaultImages() },
+                    loadThumb = { id -> chatViewModel.loadVaultImageThumb(id) },
+                    onPick = { entry ->
+                        chatViewModel.attachVaultImage(entry.id)
+                        route = Route.Home
+                    },
+                    onMessage = { viewModel.showToast(it) }
+                )
+
+                Route.ChatVaultFiles -> ChatVaultFilePickerScreen(
+                    loadFiles = { chatViewModel.loadVaultFiles() },
+                    onPick = { meta ->
+                        chatViewModel.attachVaultFile(meta.id)
                         route = Route.Home
                     },
                     onMessage = { viewModel.showToast(it) }

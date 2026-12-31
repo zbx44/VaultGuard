@@ -196,6 +196,18 @@ data class FileUpdate(
     val missingIds: List<String> = emptyList()
 )
 
+/**
+ * 可读取文件的正文（v1.17 聊天文件问答使用；只在内存中传递，不接触路径/密钥）：
+ * readable 为 false 时 message 说明不可读的原因（如 PDF/旧版 Office/压缩包/文件过大/无文本）。
+ */
+data class FileText(
+    val id: String,
+    val name: String,
+    val text: String = "",
+    val readable: Boolean = false,
+    val message: String = ""
+)
+
 // ---------------- 本地 RAG（v1.13） ----------------
 
 /** RAG 回答的来源（给 UI 来源卡片；只含标题与命中片段，不含任何敏感字段） */
@@ -279,4 +291,18 @@ interface VaultService {
      * 密码 / 完整卡号 / 证件号 / OTP 密钥等敏感字段绝不进入语料。
      */
     suspend fun knowledgeDocs(): List<KnowledgeDoc> = emptyList()
+
+    // ---------------- 聊天附件问答（v1.17；默认实现便于测试用 fake 只覆盖所需方法） ----------------
+
+    /**
+     * 读取加密文件的可提取正文（txt / md / html / docx / xlsx / pptx）；文件不存在或已移入回收站返回 null，
+     * 不可提取文字时返回 readable=false 与原因。只在内存中返回，不产生明文临时文件。
+     */
+    suspend fun fileText(id: String): FileText? = null
+
+    /**
+     * 读取加密相册图片的解密字节（聊天里从加密相册选图问答使用）；非图片、回收站或不存在返回 null。
+     * 字节只存在于内存，调用方用完负责清零。
+     */
+    suspend fun mediaImageBytes(id: String): ByteArray? = null
 }

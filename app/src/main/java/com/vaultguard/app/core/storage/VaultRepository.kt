@@ -78,6 +78,8 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -810,6 +812,9 @@ class VaultRepository(
 
     private val videoIndexCache = ConcurrentHashMap<String, VideoSegmentIndex>()
 
+    /** 索引文件的读改写串行锁：避免并发保存互相覆盖或争用同一个临时文件（v1.17） */
+    private val videoIndexIoLock = Any()
+
     private val videoIndexDir: File get() = File(store.rootDir, "index/video_segments")
 
     private fun videoIndexFile(videoId: String): File {
@@ -817,37 +822,109 @@ class VaultRepository(
         return File(videoIndexDir, "$safe.enc.json")
     }
 
-    private fun readVideoIndexFile(vmk: ByteArray, videoId: String): VideoSegmentIndex? {
-        val file = videoIndexFile(videoId)
-        if (!file.exists()) return null
-        return runCatching { VideoIndexCipher.open(vmk, videoId, file.readText(Charsets.UTF_8)) }.getOrNull()
+    private fun videoIndexBackupFile(target: File): File = File(target.parentFile, "${target.name}.bak")
+    private fun videoIndexTempFile(target: File): File = File(target.parentFile, "${target.name}.tmp")
+
+    private fun readIndexFile(vmk: ByteArray, videoId: String, file: File): VideoSegmentIndex? {
+        if (!file.isFile) return null
+        return runCatching { VideoIndexCipher.open(vmk, videoId, file.readText(Charsets.UTF_8)) }
+            .getOrNull()
+            ?.takeIf { it.videoId == videoId }
     }
 
-    /** 原子写入加密索引：先写同目录 .tmp、fsync，再替换目标文件 */
+    /**
+     * 读取视频索引（v1.17）：优先主文件；主文件缺失或损坏时依次尝试上次写入的临时文件与备份文件，
+     * 恢复成功后立即回写主文件，避免写盘瞬间被杀/文件损坏导致已完成索引丢失。
+     */
+    private fun readVideoIndexFile(vmk: ByteArray, videoId: String): VideoSegmentIndex? {
+        val target = videoIndexFile(videoId)
+        readIndexFile(vmk, videoId, target)?.let { return it }
+        val candidates = listOf(videoIndexTempFile(target), videoIndexBackupFile(target))
+        for (candidate in candidates) {
+            val recovered = readIndexFile(vmk, videoId, candidate) ?: continue
+            runCatching {
+                synchronized(videoIndexIoLock) {
+                    if (!target.exists()) {
+                        if (!moveReplace(candidate, target)) candidate.copyTo(target, overwrite = true)
+                    } else {
+                        // 主文件存在但无法解密：用独立中转文件原子替换，失败也不留下半截主文件
+                        val tmp = File(target.parentFile, "${target.name}.recover")
+                        candidate.copyTo(tmp, overwrite = true)
+                        if (!moveReplace(tmp, target)) {
+                            tmp.delete()
+                            candidate.copyTo(target, overwrite = true)
+                        }
+                    }
+                }
+            }
+            return recovered
+        }
+        return null
+    }
+
+    /** 同目录原子移动替换：优先 ATOMIC_MOVE，其次普通 move，最后 renameTo */
+    private fun moveReplace(source: File, target: File): Boolean {
+        runCatching {
+            Files.move(
+                source.toPath(), target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
+            )
+        }.onSuccess { return true }
+        runCatching {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.onSuccess { return true }
+        return runCatching { source.renameTo(target) }.getOrDefault(false)
+    }
+
+    /**
+     * 原子写入加密索引（v1.17 修复偶发丢失）：
+     * - 不再先删目标文件再改名（旧实现删除与改名之间被杀会丢失索引，并发保存还会争用同一个 .tmp）；
+     * - 写临时文件并 fsync 后用原子 move 替换目标（同目录 rename 在 Android 上原子覆盖）；
+     * - 成功后再原子更新一份 .bak 备份，主文件异常时可在 [readVideoIndexFile] 中自动恢复；
+     * - 读改写都在 [videoIndexIoLock] 内串行执行。
+     */
     private fun writeVideoIndexFile(vmk: ByteArray, index: VideoSegmentIndex) {
         val text = VideoIndexCipher.seal(vmk, index)
         val target = videoIndexFile(index.videoId)
         target.parentFile?.let { if (!it.exists()) it.mkdirs() }
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        try {
-            FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.flush()
-                runCatching { out.fd.sync() }
+        val tmp = videoIndexTempFile(target)
+        synchronized(videoIndexIoLock) {
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                if (!moveReplace(tmp, target)) {
+                    // 极少数文件系统不支持同目录 move：写到独立 .new 再整体替换，避免直接覆盖留下半截文件
+                    val fresh = File(target.parentFile, "${target.name}.new")
+                    tmp.copyTo(fresh, overwrite = true)
+                    if (!moveReplace(fresh, target)) fresh.copyTo(target, overwrite = true)
+                    runCatching { fresh.delete() }
+                }
+                // 备份只在主文件写成功后更新，并经 .bak.tmp 中转，避免写一半的备份覆盖旧备份
+                runCatching {
+                    val bak = videoIndexBackupFile(target)
+                    val bakTmp = File(target.parentFile, "${bak.name}.tmp")
+                    target.copyTo(bakTmp, overwrite = true)
+                    if (!moveReplace(bakTmp, bak)) bakTmp.delete()
+                }
+            } finally {
+                runCatching { if (tmp.exists()) tmp.delete() }
             }
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
-        } finally {
-            runCatching { if (tmp.exists()) tmp.delete() }
         }
     }
 
     private fun deleteVideoIndexFile(videoId: String) {
         videoIndexCache.remove(videoId)
-        runCatching { videoIndexFile(videoId).delete() }
+        synchronized(videoIndexIoLock) {
+            val target = videoIndexFile(videoId)
+            runCatching { target.delete() }
+            runCatching { videoIndexTempFile(target).delete() }
+            runCatching { videoIndexBackupFile(target).delete() }
+            runCatching { File(target.parentFile, "${target.name}.new").delete() }
+            runCatching { File(target.parentFile, "${target.name}.recover").delete() }
+        }
     }
 
     /** 读取视频片段索引（内存缓存仅本次解锁期间有效，锁定后清空） */
@@ -871,18 +948,27 @@ class VaultRepository(
         deleteVideoIndexFile(videoId)
     }
 
-    /** 列出当前保险箱内全部视频片段索引（文件名即 videoId，AAD 与内容中的 videoId 绑定校验） */
+    /**
+     * 列出当前保险箱内全部视频片段索引（文件名即 videoId，AAD 与内容中的 videoId 绑定校验）。
+     * v1.17：同时扫描遗留的 .tmp / .bak 文件，主文件丢失时由 [readVideoIndexFile] 自动恢复。
+     */
     suspend fun listVideoIndexes(): List<VideoSegmentIndex> = withContext(Dispatchers.IO) {
         val vmk = runCatching { requireSession().masterKey }.getOrNull() ?: return@withContext emptyList()
-        videoIndexDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".enc.json") }
-            .orEmpty()
-            .mapNotNull { file ->
-                val id = file.name.removeSuffix(".enc.json")
-                videoIndexCache[id] ?: readVideoIndexFile(vmk, id)
-                    ?.takeIf { it.videoId == id }
-                    ?.also { videoIndexCache[id] = it }
+        val files = videoIndexDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val ids = LinkedHashSet<String>()
+        for (file in files) {
+            val name = file.name
+            when {
+                name.endsWith(".enc.json") -> ids.add(name.removeSuffix(".enc.json"))
+                name.endsWith(".enc.json.tmp") -> ids.add(name.removeSuffix(".enc.json.tmp"))
+                name.endsWith(".enc.json.bak") -> ids.add(name.removeSuffix(".enc.json.bak"))
             }
+        }
+        ids.mapNotNull { id ->
+            videoIndexCache[id] ?: readVideoIndexFile(vmk, id)
+                ?.takeIf { it.videoId == id }
+                ?.also { videoIndexCache[id] = it }
+        }
     }
 
     /**

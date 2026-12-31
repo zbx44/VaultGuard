@@ -22,4 +22,13 @@ class ItemChatIntentTest {
         assertFalse(ItemChatIntent.isAddToPersonalInfo("移到回收站"))
         assertFalse(ItemChatIntent.isAddToPersonalInfo("删除这张照片"))
     }
+
+    @Test
+    fun questionsAboutImageAreNotTreatedAsAddToPersonalInfo() {
+        assertFalse(ItemChatIntent.isAddToPersonalInfo("这张图片里有什么"))
+        assertFalse(ItemChatIntent.isAddToPersonalInfo("帮我识别这张图里的文字"))
+        assertFalse(ItemChatIntent.isAddToPersonalInfo("这张图里加了几个人"))
+        assertFalse(ItemChatIntent.isAddToPersonalInfo("图片中保存的是什么"))
+        assertFalse(ItemChatIntent.isAddToPersonalInfo("总结一下这张图片的内容"))
+    }
 }

@@ -366,4 +366,78 @@ class VideoIndexManagerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun quickLockUnlockDoesNotLetStaleCleanupHideCompletedIndex() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val service = FakeVideoFrameService()
+            val store = MemoryVideoIndexStore()
+            store.map["v1"] = VideoSegmentIndex(
+                videoId = "v1",
+                durationMs = 120_000L,
+                status = VideoIndexStatus.COMPLETED,
+                processedUntilMs = 60_000L,
+                segments = listOf(
+                    VideoSegment(0L, "海边", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION),
+                    VideoSegment(60_000L, "海边", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)
+                ),
+                modelVersion = "model-a",
+                promptVersion = VideoSegmentPrompts.PROMPT_VERSION
+            )
+            val mgr = manager(scope, service, FakeSegmentAnalyzer(), store)
+            mgr.onUnlocked()
+            waitUntil { mgr.indexes.value["v1"]?.status == VideoIndexStatus.COMPLETED }
+
+            // 锁定后立刻重新解锁（旧锁定会话的异步收尾仍在进行）
+            mgr.onLocked()
+            assertTrue(mgr.indexes.value.isEmpty())
+            mgr.onUnlocked()
+            waitUntil { mgr.indexes.value["v1"]?.status == VideoIndexStatus.COMPLETED }
+            delay(120)
+
+            // 旧会话的清理协程不得把新会话的内存索引清空，也不得把已完成索引改回暂停
+            assertEquals(VideoIndexStatus.COMPLETED, mgr.indexes.value["v1"]?.status)
+            assertEquals(VideoIndexStatus.COMPLETED, store.map["v1"]?.status)
+            assertTrue(service.requested.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun completedIndexSurvivesLockUnlockCycleAndIsNotReindexed() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val service = FakeVideoFrameService()
+            val store = MemoryVideoIndexStore()
+            store.map["v1"] = VideoSegmentIndex(
+                videoId = "v1",
+                durationMs = 120_000L,
+                status = VideoIndexStatus.COMPLETED,
+                processedUntilMs = 60_000L,
+                segments = listOf(
+                    VideoSegment(0L, "海边", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION),
+                    VideoSegment(60_000L, "海边", listOf("风景"), "model-a", VideoSegmentPrompts.PROMPT_VERSION)
+                ),
+                modelVersion = "model-a",
+                promptVersion = VideoSegmentPrompts.PROMPT_VERSION
+            )
+            val mgr = manager(scope, service, FakeSegmentAnalyzer(), store)
+            mgr.onUnlocked()
+            waitUntil { mgr.indexes.value["v1"]?.status == VideoIndexStatus.COMPLETED }
+
+            mgr.onLocked()
+            delay(80)
+            assertEquals(VideoIndexStatus.COMPLETED, store.map["v1"]?.status)
+
+            mgr.onUnlocked()
+            waitUntil { mgr.indexes.value["v1"]?.status == VideoIndexStatus.COMPLETED }
+            delay(80)
+            assertEquals(VideoIndexStatus.COMPLETED, mgr.indexes.value["v1"]?.status)
+            assertTrue("已完成索引解锁后不应重新抽帧/重新索引", service.requested.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
 }
