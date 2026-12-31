@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.vaultguard.app.core.ai.AiDocDigest
 import com.vaultguard.app.core.ai.AiSelfCheckProfile
 import com.vaultguard.app.core.ai.chat.ChatHistoryFile
 import com.vaultguard.app.core.ai.chat.StoredChatMessage
@@ -1052,7 +1053,7 @@ class VaultRepository(
         note
     }
 
-    /** 修改笔记（回收站里的笔记不可修改）；返回更新后的笔记，找不到返回 null */
+    /** 修改笔记（回收站里的笔记不可修改）；返回更新后的笔记，找不到返回 null。正文变化时清空过期的 AI 摘要与自动标签 */
     suspend fun updateNote(
         id: String,
         title: String? = null,
@@ -1069,11 +1070,17 @@ class VaultRepository(
         val nextContent = content?.let { NoteFulltext.normalizeContent(it) } ?: existing.content
         val nextTitle = title?.trim()?.take(NoteFulltext.MAX_TITLE)?.takeIf { it.isNotEmpty() } ?: existing.title
         val nextTags = tags?.let { NoteFulltext.sanitizeTags(it) } ?: existing.tags
+        // 正文真的变了：旧的 AI 摘要 / 自动标签不再对应当前内容，一并清空（只改标题或标签时保留）
+        val contentChanged = nextContent != existing.content
         val updated = existing.copy(
             title = nextTitle,
             content = nextContent,
             tags = nextTags,
-            updatedAt = now
+            updatedAt = now,
+            aiSummary = if (contentChanged) "" else existing.aiSummary,
+            aiTags = if (contentChanged) emptyList() else existing.aiTags,
+            aiSummaryAt = if (contentChanged) 0L else existing.aiSummaryAt,
+            aiModel = if (contentChanged) "" else existing.aiModel
         )
         writeAtomicText(noteFile(id), NoteCipher.sealNote(vmk, updated))
         noteCache[id] = updated
@@ -1085,6 +1092,40 @@ class VaultRepository(
         noteFulltextCache = fulltext
         updated
     }
+
+    /**
+     * 保存一条笔记的 AI 摘要与自动标签（v1.16）：
+     * - 只改 ai* 字段，不改正文、用户标签与 updatedAt（列表排序不变）；
+     * - 同步更新加密元数据索引与全文倒排索引（摘要 / 自动标签可搜）；找不到或已回收站返回 null。
+     */
+    suspend fun saveNoteAiDigest(id: String, summary: String, tags: List<String>, model: String): Note? =
+        withContext(Dispatchers.IO) {
+            val cleanSummary = AiDocDigest.cleanSummary(summary)
+            val cleanTags = AiDocDigest.cleanTags(tags)
+            if (cleanSummary.isEmpty() && cleanTags.isEmpty()) return@withContext null
+            val vmk = requireSession().masterKey
+            val index = loadNoteIndex(vmk)
+            val meta = index.notes.firstOrNull { it.id == id } ?: return@withContext null
+            if (meta.isTrashed) return@withContext null
+            val existing = readNoteInternal(vmk, id) ?: return@withContext null
+            if (existing.isTrashed) return@withContext null
+            val now = System.currentTimeMillis()
+            val updated = existing.copy(
+                aiSummary = cleanSummary,
+                aiTags = cleanTags,
+                aiSummaryAt = now,
+                aiModel = model.take(40)
+            )
+            writeAtomicText(noteFile(id), NoteCipher.sealNote(vmk, updated))
+            noteCache[id] = updated
+            val nextIndex = withMeta(index, updated.toMeta())
+            writeNoteIndexFile(vmk, nextIndex)
+            noteIndexCache = nextIndex
+            val fulltext = NoteFulltext.upsert(loadNoteFulltext(vmk, nextIndex), updated, now)
+            writeAtomicText(noteFulltextFile, NoteCipher.sealFulltext(vmk, fulltext))
+            noteFulltextCache = fulltext
+            updated
+        }
 
     /** 笔记移入回收站（可恢复）；返回受影响数量 */
     suspend fun trashNotes(ids: List<String>): Int = withContext(Dispatchers.IO) {
@@ -1215,7 +1256,7 @@ class VaultRepository(
         val filtered = if (cleanTag == null) {
             active
         } else {
-            active.filter { meta -> meta.tags.any { it.equals(cleanTag, ignoreCase = true) } }
+            active.filter { meta -> meta.allTags.any { it.equals(cleanTag, ignoreCase = true) } }
         }
         if (filtered.isEmpty()) return@withContext emptyList()
         val take = limit.coerceIn(1, 50)
@@ -1229,7 +1270,9 @@ class VaultRepository(
                     snippet = NoteFulltext.snippet(note.content, null),
                     tags = meta.tags,
                     updatedAt = meta.updatedAt,
-                    charCount = meta.charCount
+                    charCount = meta.charCount,
+                    aiSummary = meta.aiSummary,
+                    aiTags = meta.aiTags
                 )
             }
         }
@@ -1252,7 +1295,9 @@ class VaultRepository(
                     snippet = NoteFulltext.snippet(note.content, cleanQuery),
                     tags = meta.tags,
                     updatedAt = meta.updatedAt,
-                    charCount = meta.charCount
+                    charCount = meta.charCount,
+                    aiSummary = meta.aiSummary,
+                    aiTags = meta.aiTags
                 )
             }
             .toList()
@@ -1490,7 +1535,18 @@ class VaultRepository(
                 .mapNotNull { byId[it.fileId] }
                 .toList()
         }
-        metas.map { FileSummary(it.id, it.name, it.folder, it.mime, it.size, it.updatedAt) }
+        metas.map {
+            FileSummary(
+                id = it.id,
+                name = it.name,
+                folder = it.folder,
+                mime = it.mime,
+                size = it.size,
+                updatedAt = it.updatedAt,
+                tags = it.aiTags,
+                aiSummary = it.aiSummary
+            )
+        }
     }
 
     /** 文件改名（写操作；找不到或在回收站返回 null）；只改加密清单与倒排索引，不动文件密文 */
@@ -1520,6 +1576,32 @@ class VaultRepository(
         persistFileMeta(vmk, nextIndex, fulltext)
         updated
     }
+
+    /**
+     * 保存一个可读文件的 AI 摘要与自动标签（v1.16）：
+     * - 只改加密清单里的 ai* 字段，不动文件密文与 updatedAt；同步更新倒排索引（摘要 / 自动标签可搜）；
+     * - 找不到或已移入回收站返回 null。
+     */
+    suspend fun saveFileAiDigest(id: String, summary: String, tags: List<String>, model: String): FileMeta? =
+        withContext(Dispatchers.IO) {
+            val cleanSummary = AiDocDigest.cleanSummary(summary)
+            val cleanTags = AiDocDigest.cleanTags(tags)
+            if (cleanSummary.isEmpty() && cleanTags.isEmpty()) return@withContext null
+            val vmk = requireSession().masterKey
+            val index = loadFileIndex(vmk)
+            val meta = index.files.firstOrNull { it.id == id && !it.isTrashed } ?: return@withContext null
+            val now = System.currentTimeMillis()
+            val updated = meta.copy(
+                aiSummary = cleanSummary,
+                aiTags = cleanTags,
+                aiSummaryAt = now,
+                aiModel = model.take(40)
+            )
+            val nextIndex = withFileMeta(index, updated)
+            val fulltext = FileSearch.upsert(loadFileFulltext(vmk, index), updated, now)
+            persistFileMeta(vmk, nextIndex, fulltext)
+            updated
+        }
 
     /** 文件移入回收站（可恢复）；返回受影响数量 */
     suspend fun trashFiles(ids: List<String>): Int = withContext(Dispatchers.IO) {

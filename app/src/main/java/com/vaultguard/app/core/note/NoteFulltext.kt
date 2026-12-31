@@ -9,7 +9,8 @@ import java.util.Locale
  * - 中文按「单字 + 相邻双字」切词（bigram 权重 2，单字权重 1），英文/数字按单词切（全小写）；
  * - 倒排索引 postings 为 词元 → 笔记 ID，tokensByNote 用于增量删除 / 更新；
  * - 检索为 OR + 加权打分：命中词元权重之和越高越靠前，同分由调用方按更新时间排序；
- * - 只索引前 [MAX_INDEX_CHARS] 个字符，避免超长笔记把索引撑大；标题与标签一并入索引。
+ * - 只索引前 [MAX_INDEX_CHARS] 个字符，避免超长笔记把索引撑大；标题与标签一并入索引；
+ * - v1.16 起 AI 摘要与自动标签同样进入索引，生成 / 清空摘要后增量更新该条笔记的词元。
  */
 object NoteFulltext {
     const val INDEX_VERSION = NoteFulltextIndex.NOTE_FULLTEXT_VERSION
@@ -88,6 +89,15 @@ object NoteFulltext {
         append('\n')
         if (note.tags.isNotEmpty()) {
             append(note.tags.joinToString(" "))
+            append('\n')
+        }
+        // v1.16：AI 摘要与自动标签同样可搜（生成 / 清空摘要后会走 upsert 增量更新）
+        if (note.aiTags.isNotEmpty()) {
+            append(note.aiTags.joinToString(" "))
+            append('\n')
+        }
+        if (note.aiSummary.isNotBlank()) {
+            append(note.aiSummary)
             append('\n')
         }
         append(note.content)

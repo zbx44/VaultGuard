@@ -51,6 +51,23 @@ class FileCipherTest {
     }
 
     @Test
+    fun aiDigestFieldsSurviveEncryptedIndexRoundTrip() {
+        val withDigest = sampleMeta.copy(
+            aiSummary = "差旅住宿与报销标准汇总",
+            aiTags = listOf("财务", "报销"),
+            aiSummaryAt = 3000L,
+            aiModel = "Qwen3.5-0.8B-Q4_K_M"
+        )
+        val index = FileIndex(files = listOf(withDigest))
+        val sealed = FileCipher.sealIndex(vmk, index)
+        assertFalse("密文不应包含 AI 摘要明文", sealed.contains("差旅住宿"))
+        assertFalse("密文不应包含 AI 标签明文", sealed.contains("报销"))
+        val opened = FileCipher.openIndex(vmk, sealed)
+        assertNotNull(opened)
+        assertEquals(withDigest, opened!!.files.single())
+    }
+
+    @Test
     fun wrongKeyOrTamperingFailsClosed() {
         val sealed = FileCipher.sealIndex(vmk, FileIndex(files = listOf(sampleMeta)))
         assertNull("密钥不匹配必须失败", FileCipher.openIndex(otherVmk, sealed))

@@ -100,6 +100,25 @@ class FileToolsTest {
     }
 
     @Test
+    fun searchFilesIncludesAiSummaryAndAutoTagsInCardAndModelView() = runTest {
+        val service = twoFiles()
+        service.files[0] = sampleFile().copy(
+            aiSummary = "2026 年度预算汇总与审批说明",
+            aiTags = listOf("财务", "预算"),
+            aiSummaryAt = 500L,
+            aiModel = "Qwen3.5-0.8B-Q4_K_M"
+        )
+        val out = executor(service).invoke("search_files", ActionArgs(query = "年度预算汇总"), AuditActor.AI)
+        assertTrue(out.ok)
+        val card = out.uiView as ResultCardData.Files
+        assertEquals(listOf("f-1"), card.files.map { it.id })
+        assertEquals(listOf("财务", "预算"), card.files.first().tags)
+        assertEquals("2026 年度预算汇总与审批说明", card.files.first().aiSummary)
+        assertTrue(out.modelView.contains("\"summary\":\"2026 年度预算汇总与审批说明\""))
+        assertTrue(out.modelView.contains("\"tags\":[\"财务\",\"预算\"]"))
+    }
+
+    @Test
     fun searchFilesEmptyResultGivesManualHint() = runTest {
         val service = twoFiles()
         val executor = executor(service)

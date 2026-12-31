@@ -90,6 +90,28 @@ class NoteCipherTest {
     }
 
     @Test
+    fun aiDigestFieldsSurviveEncryptedRoundTrip() {
+        val withDigest = sampleNote.copy(
+            aiSummary = "排期调整与下次同步时间",
+            aiTags = listOf("工作", "排期"),
+            aiSummaryAt = 3000L,
+            aiModel = "Qwen3.5-0.8B-Q4_K_M"
+        )
+        val sealed = NoteCipher.sealNote(vmk, withDigest)
+        assertFalse("密文不应包含 AI 摘要明文", sealed.contains("排期调整"))
+        assertFalse("密文不应包含 AI 标签明文", sealed.contains("复盘") || sealed.contains("工作"))
+        assertEquals(withDigest, NoteCipher.openNote(vmk, withDigest.id, sealed))
+
+        // 元数据索引同样保留 AI 摘要与自动标签，allTags 合并用户标签与自动标签
+        val meta = withDigest.toMeta()
+        assertEquals("排期调整与下次同步时间", meta.aiSummary)
+        assertEquals(listOf("工作", "排期"), meta.aiTags)
+        assertEquals(listOf("工作", "复盘", "排期"), meta.allTags)
+        val index = NoteIndex(notes = listOf(meta))
+        assertEquals(index, NoteCipher.openIndex(vmk, NoteCipher.sealIndex(vmk, index)))
+    }
+
+    @Test
     fun sealAndOpenFulltextRoundTrip() {
         val index = NoteFulltext.build(listOf(sampleNote), now = 10L)
         val sealed = NoteCipher.sealFulltext(vmk, index)

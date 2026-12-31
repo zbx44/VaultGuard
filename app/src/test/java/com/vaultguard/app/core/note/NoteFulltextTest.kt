@@ -76,6 +76,29 @@ class NoteFulltextTest {
     }
 
     @Test
+    fun aiSummaryAndAutoTagsAreIndexedAndClearedOnUpsert() {
+        val base = note("n-1", "会议", "正文里没有关键词", tags = listOf("工作"))
+        val withAi = base.copy(
+            aiSummary = "讨论了差旅报销与住宿标准",
+            aiTags = listOf("财务", "报销"),
+            aiSummaryAt = 200L,
+            aiModel = "Qwen3.5-0.8B-Q4_K_M"
+        )
+        var index = NoteFulltext.build(listOf(withAi), now = 1L)
+        assertEquals(listOf("n-1"), NoteFulltext.search(index, "报销").map { it.noteId })
+        assertEquals(listOf("n-1"), NoteFulltext.search(index, "住宿标准").map { it.noteId })
+        assertEquals(listOf("n-1"), NoteFulltext.search(index, "财务").map { it.noteId })
+        assertEquals(listOf("n-1"), NoteFulltext.search(index, "正文").map { it.noteId })
+
+        // 清空 AI 摘要与标签（例如正文被修改后）并增量 upsert：旧词元不再命中，词元表保持一致
+        index = NoteFulltext.upsert(index, base, now = 3L)
+        assertTrue(NoteFulltext.search(index, "报销").isEmpty())
+        assertTrue(NoteFulltext.search(index, "财务").isEmpty())
+        assertEquals(listOf("n-1"), NoteFulltext.search(index, "正文").map { it.noteId })
+        assertEquals(index.postings.filterValues { "n-1" in it }.keys.toSet(), index.tokensByNote["n-1"]?.toSet())
+    }
+
+    @Test
     fun upsertReplacesOldTokensAndRemoveClearsPostings() {
         val original = note("n-1", "会议", "旧内容 排期")
         val index1 = NoteFulltext.build(listOf(original), now = 1L)

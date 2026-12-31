@@ -19,6 +19,7 @@ import java.io.File
 import androidx.media3.datasource.DataSource
 import com.vaultguard.app.VaultApplication
 import com.vaultguard.app.core.ai.AiBudgetState
+import com.vaultguard.app.core.ai.AiDocDigest
 import com.vaultguard.app.core.ai.AiPromptTemplates
 import com.vaultguard.app.core.ai.AiResultParser
 import com.vaultguard.app.core.ai.AiRecognition
@@ -139,6 +140,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         /** 外部选择器返回豁免自动锁定的最长时限，超过后按正常规则重新锁定 */
         const val EXTERNAL_FLOW_GRACE_MS = 15 * 60 * 1000L
+        /** 摘要 + 自动标签需要比一行指令更长的输出：在规划预算上多给 64 token，并限制在 112~160 */
+        const val DIGEST_TOKEN_EXTRA = 64
+        const val DIGEST_TOKEN_MIN = 112
+        const val DIGEST_TOKEN_MAX = 160
     }
 
     private var toastJob: Job? = null
@@ -685,6 +690,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 摘要 + 自动标签的生成上限（token）：按当前本地 AI 档位预算上浮并限幅 */
+    private fun digestMaxTokens(): Int =
+        (aiRuntime.budget.maxTokens + DIGEST_TOKEN_EXTRA).coerceIn(DIGEST_TOKEN_MIN, DIGEST_TOKEN_MAX)
+
+    /**
+     * 为一条已保存的笔记生成 AI 摘要和自动标签（v1.16）：
+     * 只读取已保存的加密正文（编辑中未保存的内容不参与），结果写回笔记并刷新列表与搜索索引。
+     */
+    fun generateNoteDigest(noteId: String) {
+        if (_uiState.value.busy) return
+        aiUnavailableMessage()?.let { showToast(it); return }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在生成笔记摘要与标签（首次需加载模型）…") }
+            val outcome = runCatching {
+                val note = repository.readNoteById(noteId) ?: error("没有找到这条笔记（可能已移入回收站）")
+                if (note.content.isBlank()) error("笔记正文为空，无法生成摘要")
+                val prompt = AiDocDigest.buildPrompt(AiDocDigest.DocKind.NOTE, note.title, note.content)
+                val raw = localLlm.generateText(prompt, digestMaxTokens())
+                val digest = AiDocDigest.parse(raw)
+                if (digest.isEmpty) error("模型没有给出有效结果，请重试")
+                repository.saveNoteAiDigest(noteId, digest.summary, digest.tags, LocalLlm.MODEL_LABEL)
+                    ?: error("没有找到这条笔记（可能已移入回收站）")
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            outcome.onSuccess { note ->
+                val extra = if (note.aiTags.isEmpty()) "" else "和 ${note.aiTags.size} 个标签"
+                showToast("已生成 AI 摘要$extra")
+                refresh()
+            }.onFailure { showToast("生成失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
     /** 笔记移入回收站（可恢复） */
     fun deleteNote(id: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
@@ -830,6 +867,39 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     filePreviewName = name.ifEmpty { it.filePreviewName }
                 )
             }
+        }
+    }
+
+    /**
+     * 为可读文件（txt / md / html / docx / xlsx / pptx 等）生成 AI 摘要和自动标签（v1.16）：
+     * 复用内存中的解密提取文本（不落临时明文）交给本地模型，结果写入加密文件清单并刷新列表与搜索索引；
+     * 无法提取文字的文件（PDF、旧版 Office、压缩包等）直接提示不支持。
+     */
+    fun generateFileDigest(id: String) {
+        if (_uiState.value.busy) return
+        aiUnavailableMessage()?.let { showToast(it); return }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在生成文件摘要与标签（首次需加载模型）…") }
+            val outcome = runCatching {
+                val meta = repository.fileMetas().firstOrNull { it.id == id }
+                    ?: error("没有找到这个文件（可能已移入回收站）")
+                val preview = repository.previewFile(id) ?: error("没有找到这个文件（可能已移入回收站）")
+                if (!preview.viewable || preview.text.isBlank()) {
+                    error("这类文件无法提取文字，暂不支持生成 AI 摘要（可下载后用其他应用打开）")
+                }
+                val prompt = AiDocDigest.buildPrompt(AiDocDigest.DocKind.FILE, meta.name, preview.text)
+                val raw = localLlm.generateText(prompt, digestMaxTokens())
+                val digest = AiDocDigest.parse(raw)
+                if (digest.isEmpty) error("模型没有给出有效结果，请重试")
+                repository.saveFileAiDigest(id, digest.summary, digest.tags, LocalLlm.MODEL_LABEL)
+                    ?: error("没有找到这个文件（可能已移入回收站）")
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            outcome.onSuccess { meta ->
+                val extra = if (meta.aiTags.isEmpty()) "" else "和 ${meta.aiTags.size} 个标签"
+                showToast("已生成 AI 摘要$extra")
+                refresh()
+            }.onFailure { showToast("生成失败：${it.message ?: "未知错误"}") }
         }
     }
 

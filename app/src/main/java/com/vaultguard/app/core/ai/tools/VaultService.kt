@@ -117,7 +117,11 @@ data class NoteSummary(
     val snippet: String = "",
     val tags: List<String> = emptyList(),
     val updatedAt: Long = 0L,
-    val charCount: Int = 0
+    val charCount: Int = 0,
+    /** 本地 AI 摘要（v1.16；空串表示尚未生成） */
+    val aiSummary: String = "",
+    /** 本地 AI 自动标签（v1.16） */
+    val aiTags: List<String> = emptyList()
 )
 
 /** 笔记详情（UI 与修改前查询使用；不含任何存储路径） */
@@ -168,7 +172,11 @@ data class FileSummary(
     val folder: String = "",
     val mime: String = "",
     val size: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    /** 本地 AI 自动标签（v1.16；非空表示已生成过摘要与标签） */
+    val tags: List<String> = emptyList(),
+    /** 本地 AI 摘要（v1.16；空串表示尚未生成） */
+    val aiSummary: String = ""
 )
 
 /** 文件详情（确认卡目标解析 / 改名 / 移动回执使用） */

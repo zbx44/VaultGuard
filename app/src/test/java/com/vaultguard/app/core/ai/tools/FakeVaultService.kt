@@ -172,11 +172,12 @@ open class FakeVaultService : VaultService {
         val tag = query.tag?.trim().orEmpty()
         return notes.asSequence()
             .filter { !it.isTrashed }
-            .filter { tag.isEmpty() || it.tags.any { t -> t.equals(tag, ignoreCase = true) } }
+            .filter { tag.isEmpty() || (it.tags + it.aiTags).any { t -> t.equals(tag, ignoreCase = true) } }
             .filter { note ->
                 q.isEmpty() || note.title.lowercase().contains(q) ||
                     note.content.lowercase().contains(q) ||
-                    note.tags.any { it.lowercase().contains(q) }
+                    note.aiSummary.lowercase().contains(q) ||
+                    (note.tags + note.aiTags).any { it.lowercase().contains(q) }
             }
             .sortedByDescending { it.updatedAt }
             .take(query.limit)
@@ -187,7 +188,9 @@ open class FakeVaultService : VaultService {
                     snippet = NoteFulltext.snippet(note.content, query.query),
                     tags = note.tags,
                     updatedAt = note.updatedAt,
-                    charCount = note.content.length
+                    charCount = note.content.length,
+                    aiSummary = note.aiSummary,
+                    aiTags = note.aiTags
                 )
             }
             .toList()
@@ -265,11 +268,13 @@ open class FakeVaultService : VaultService {
             .filter { f ->
                 q.isEmpty() || f.name.lowercase().contains(q) ||
                     f.folder.lowercase().contains(q) ||
+                    f.aiSummary.lowercase().contains(q) ||
+                    f.aiTags.any { it.lowercase().contains(q) } ||
                     FileSearch.typeLabel(f.name, f.mime).lowercase().contains(q)
             }
             .sortedByDescending { it.updatedAt }
             .take(query.limit)
-            .map { FileSummary(it.id, it.name, it.folder, it.mime, it.size, it.updatedAt) }
+            .map { FileSummary(it.id, it.name, it.folder, it.mime, it.size, it.updatedAt, tags = it.aiTags, aiSummary = it.aiSummary) }
             .toList()
     }
 

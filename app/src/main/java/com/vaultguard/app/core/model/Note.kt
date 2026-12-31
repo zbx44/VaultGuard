@@ -16,10 +16,21 @@ data class Note(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     /** 非 0 表示已移入回收站（可恢复）；不参与列表、搜索与 AI 检索 */
-    val deletedAt: Long = 0L
+    val deletedAt: Long = 0L,
+    /** 本地 AI 生成的摘要（v1.16；空串表示尚未生成；正文被修改后自动清空） */
+    val aiSummary: String = "",
+    /** 本地 AI 自动生成的标签（与用户手写 tags 分开保存；展示、检索与 RAG 时合并使用） */
+    val aiTags: List<String> = emptyList(),
+    /** 摘要生成时间（毫秒）；0 表示尚未生成 */
+    val aiSummaryAt: Long = 0L,
+    /** 生成摘要的本地模型标识（仅作数据来源记录，不展示给用户） */
+    val aiModel: String = ""
 ) {
     val isTrashed: Boolean get() = deletedAt > 0L
     val charCount: Int get() = content.length
+
+    /** 用户标签 + AI 自动标签（去重、保持顺序） */
+    val allTags: List<String> get() = (tags + aiTags).filter { it.isNotBlank() }.distinct()
 
     fun toMeta(): NoteMeta = NoteMeta(
         id = id,
@@ -29,7 +40,9 @@ data class Note(
         updatedAt = updatedAt,
         deletedAt = deletedAt,
         charCount = content.length,
-        preview = preview()
+        preview = preview(),
+        aiSummary = aiSummary,
+        aiTags = aiTags
     )
 
     /** 列表 / 卡片展示用的正文摘要：压缩空白后取前 80 字 */
@@ -57,9 +70,16 @@ data class NoteMeta(
     val updatedAt: Long = 0L,
     val deletedAt: Long = 0L,
     val charCount: Int = 0,
-    val preview: String = ""
+    val preview: String = "",
+    /** 本地 AI 摘要（v1.16；列表与聊天卡片直接展示，避免为每条笔记解密正文） */
+    val aiSummary: String = "",
+    /** 本地 AI 自动标签（v1.16） */
+    val aiTags: List<String> = emptyList()
 ) {
     val isTrashed: Boolean get() = deletedAt > 0L
+
+    /** 用户标签 + AI 自动标签（去重、保持顺序） */
+    val allTags: List<String> get() = (tags + aiTags).filter { it.isNotBlank() }.distinct()
 }
 
 /** 笔记元数据索引（整体加密） */

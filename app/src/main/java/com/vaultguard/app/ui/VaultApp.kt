@@ -452,16 +452,22 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     onSearch = { query -> viewModel.searchNotesForUi(query) }
                 )
 
-                is Route.NoteEditor -> NoteEditorScreen(
-                    noteId = current.id,
-                    busy = state.busy,
-                    loadNote = { id -> viewModel.loadNoteForEdit(id) },
-                    onSave = { id, title, content, tags ->
-                        viewModel.saveNote(id, title, content, tags) { route = Route.Notes }
-                    },
-                    onDelete = { id -> viewModel.deleteNote(id) { route = Route.Notes } },
-                    onBack = { route = Route.Notes }
-                )
+                is Route.NoteEditor -> {
+                    val noteMeta = state.notes.firstOrNull { it.id == current.id }
+                    NoteEditorScreen(
+                        noteId = current.id,
+                        busy = state.busy,
+                        loadNote = { id -> viewModel.loadNoteForEdit(id) },
+                        onSave = { id, title, content, tags ->
+                            viewModel.saveNote(id, title, content, tags) { route = Route.Notes }
+                        },
+                        onDelete = { id -> viewModel.deleteNote(id) { route = Route.Notes } },
+                        onBack = { route = Route.Notes },
+                        aiSummary = noteMeta?.aiSummary.orEmpty(),
+                        aiTags = noteMeta?.aiTags.orEmpty(),
+                        onGenerateDigest = { id -> viewModel.generateNoteDigest(id) }
+                    )
+                }
 
                 Route.Files -> FilesListScreen(
                     files = state.files,
@@ -498,7 +504,11 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                             } else {
                                 viewModel.showToast("找不到这个文件（可能已移入回收站）")
                             }
-                        }
+                        },
+                        busy = state.busy,
+                        aiSummary = previewMeta?.aiSummary.orEmpty(),
+                        aiTags = previewMeta?.aiTags.orEmpty(),
+                        onGenerateDigest = { viewModel.generateFileDigest(current.id) }
                     )
                 }
 

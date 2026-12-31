@@ -764,21 +764,29 @@ private fun NotesCard(
                         }
                         PillBadge(text = "笔记")
                     }
-                    if (note.snippet.isNotBlank()) {
+                    val noteBody = if (note.aiSummary.isNotBlank()) "AI 摘要：${note.aiSummary}" else note.snippet
+                    if (noteBody.isNotBlank()) {
                         Text(
-                            text = note.snippet,
+                            text = noteBody,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (note.tags.isNotEmpty()) {
+                    if (note.tags.isNotEmpty() || note.aiTags.isNotEmpty()) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             note.tags.forEach { tag -> PillBadge(text = "#$tag") }
+                            note.aiTags.forEach { tag ->
+                                PillBadge(
+                                    text = "AI·$tag",
+                                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                                    content = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
                         }
                     }
                     Text(
@@ -838,6 +846,29 @@ private fun FilesCard(
                             )
                         }
                         PillBadge(text = "文件")
+                    }
+                    if (file.aiSummary.isNotBlank()) {
+                        Text(
+                            text = "AI 摘要：${file.aiSummary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (file.tags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            file.tags.forEach { tag ->
+                                PillBadge(
+                                    text = "AI·$tag",
+                                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                                    content = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = "点击在「加密文件」中查看这个文件夹 · 更新于 ${formatNoteTime(file.updatedAt)}",

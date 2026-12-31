@@ -272,6 +272,38 @@ class KnowledgeCorpusTest {
     }
 
     @Test
+    fun noteAndFileDocsIncludeAiSummaryAndAutoTags() {
+        val noteWithAi = note(id = "n-ai", title = "差旅说明", content = "正文从略。", tags = listOf("工作"))
+            .copy(aiSummary = "说明差旅住宿标准与审批要求", aiTags = listOf("报销", "工作"))
+        val noteDocs = KnowledgeCorpus.noteDocs(noteWithAi)
+        assertEquals(1, noteDocs.size)
+        assertTrue(noteDocs.first().text.startsWith("摘要：说明差旅住宿标准与审批要求\n"))
+        assertTrue(noteDocs.first().text.contains("正文从略。"))
+        assertEquals(listOf("工作", "报销"), noteDocs.first().tags)
+
+        val fileWithAi = file(id = "f-ai", name = "报销制度.docx", folder = "财务").copy(
+            aiSummary = "一线城市每晚住宿不超过五百元",
+            aiTags = listOf("差旅", "报销")
+        )
+        val fileDocs = KnowledgeCorpus.fileDocs(fileWithAi, "详细条款：住宿标准见附表。")
+        assertTrue(fileDocs.first().text.startsWith("摘要：一线城市每晚住宿不超过五百元\n"))
+        assertTrue(fileDocs.first().text.contains("详细条款"))
+        assertEquals(listOf("差旅", "报销"), fileDocs.first().tags)
+
+        // 仅有元数据时也带上摘要 / 标签；没有摘要标签时文本保持旧格式（兼容既有断言）
+        val metaDoc = KnowledgeCorpus.fileDoc(fileWithAi)
+        assertEquals(
+            "类型：文档；所在文件夹：财务；摘要：一线城市每晚住宿不超过五百元；标签：差旅、报销",
+            metaDoc.text
+        )
+        assertEquals(listOf("差旅", "报销"), metaDoc.tags)
+        assertEquals(
+            "类型：文档；所在文件夹：财务",
+            KnowledgeCorpus.fileDoc(fileWithAi.copy(aiSummary = "", aiTags = emptyList())).text
+        )
+    }
+
+    @Test
     fun buildIncludesExtractedFileTextAndSkipsTrashedFiles() {
         val active = file(id = "f-1", name = "README.md", folder = "工作")
         val trashed = file(id = "f-trash", name = "旧.md", deletedAt = 9L)

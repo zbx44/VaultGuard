@@ -47,7 +47,15 @@ data class FileMeta(
     val size: Long = 0L,
     val addedAt: Long = 0L,
     val updatedAt: Long = 0L,
-    val deletedAt: Long = 0L
+    val deletedAt: Long = 0L,
+    /** 本地 AI 生成的摘要（v1.16；仅可读文件，空串表示尚未生成） */
+    val aiSummary: String = "",
+    /** 本地 AI 自动标签（v1.16；与用户标签不同，文件域目前没有手写标签） */
+    val aiTags: List<String> = emptyList(),
+    /** 摘要生成时间（毫秒）；0 表示尚未生成 */
+    val aiSummaryAt: Long = 0L,
+    /** 生成摘要的本地模型标识（仅作数据来源记录） */
+    val aiModel: String = ""
 ) {
     val isTrashed: Boolean get() = deletedAt > 0L
 }

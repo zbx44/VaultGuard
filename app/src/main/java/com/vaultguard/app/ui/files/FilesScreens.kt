@@ -131,7 +131,7 @@ fun FilesListScreen(
         VaultTextField(
             value = query,
             onValueChange = { query = it.take(FileSearch.MAX_QUERY) },
-            label = "搜索文件（文件名、文件夹、类型）",
+            label = "搜索文件（文件名、文件夹、类型、AI 摘要与标签）",
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -243,6 +243,8 @@ fun FilesListScreen(
                             meta = fileMetaLine(meta.name, meta.mime, meta.size) +
                                 " · 更新于 ${formatNoteTime(meta.updatedAt)}",
                             icon = fileIcon(meta.name, meta.mime),
+                            aiSummary = meta.aiSummary,
+                            aiTags = meta.aiTags,
                             onClick = { actionTarget = meta }
                         )
                     }
@@ -253,7 +255,7 @@ fun FilesListScreen(
             if (found.isEmpty() && !searching) {
                 EmptyFilesHint(
                     title = "没有找到匹配的文件",
-                    message = "换个关键词试试；搜索会匹配文件名、所在文件夹和文件类型。"
+                    message = "换个关键词试试；搜索会匹配文件名、所在文件夹、文件类型，以及已生成的 AI 摘要和标签。"
                 )
             } else if (found.isNotEmpty()) {
                 LazyColumn(
@@ -267,6 +269,8 @@ fun FilesListScreen(
                             meta = "${FileSearch.typeLabel(hit.name, hit.mime)} · ${formatBytes(hit.size)} · " +
                                 "位于「${FileSearch.folderLabel(hit.folder)}」",
                             icon = fileIcon(hit.name, hit.mime),
+                            aiSummary = hit.aiSummary,
+                            aiTags = hit.tags,
                             onClick = {
                                 query = ""
                                 onOpenFolder(hit.folder)
@@ -481,7 +485,14 @@ private fun FolderRow(name: String, count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FileRow(title: String, meta: String, icon: ImageVector, onClick: () -> Unit) {
+private fun FileRow(
+    title: String,
+    meta: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    aiSummary: String = "",
+    aiTags: List<String> = emptyList()
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -492,35 +503,57 @@ private fun FileRow(title: String, meta: String, icon: ImageVector, onClick: () 
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconTile(
-                icon = icon,
-                size = 38.dp,
-                iconSize = 20.dp,
-                container = MaterialTheme.colorScheme.primaryContainer,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(
+                    icon = icon,
+                    size = 38.dp,
+                    iconSize = 20.dp,
+                    container = MaterialTheme.colorScheme.primaryContainer,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onClick) { Text("操作") }
+            }
+            if (aiSummary.isNotBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    text = "AI 摘要：$aiSummary",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2
-                )
             }
-            Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onClick) { Text("操作") }
+            if (aiTags.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    aiTags.forEach { tag ->
+                        PillBadge(
+                            text = "AI·$tag",
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
         }
     }
 }

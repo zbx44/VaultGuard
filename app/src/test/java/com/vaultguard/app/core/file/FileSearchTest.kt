@@ -240,6 +240,31 @@ class FileSearchTest {
     }
 
     @Test
+    fun aiSummaryAndAutoTagsAreIndexedAndClearedOnUpsert() {
+        val base = meta("f-1", "报销制度.docx", folder = "财务").copy(
+            aiSummary = "差旅住宿标准与报销审批流程",
+            aiTags = listOf("报销", "差旅"),
+            aiSummaryAt = 500L,
+            aiModel = "Qwen3.5-0.8B-Q4_K_M"
+        )
+        var index = FileSearch.build(listOf(base), now = 10L)
+        assertEquals(listOf("f-1"), FileSearch.search(index, "住宿标准").map { it.fileId })
+        assertEquals(listOf("f-1"), FileSearch.search(index, "审批流程").map { it.fileId })
+        assertEquals(listOf("f-1"), FileSearch.search(index, "差旅").map { it.fileId })
+        assertEquals(listOf("f-1"), FileSearch.search(index, "报销").map { it.fileId })
+
+        // 改名不影响 AI 摘要 / 标签的检索能力
+        index = FileSearch.upsert(index, base.copy(name = "制度.docx"), now = 20L)
+        assertEquals(listOf("f-1"), FileSearch.search(index, "住宿").map { it.fileId })
+
+        // 清空 AI 字段后旧词元被清除
+        index = FileSearch.upsert(index, base.copy(name = "制度.docx", aiSummary = "", aiTags = emptyList()), now = 30L)
+        assertTrue(FileSearch.search(index, "住宿").isEmpty())
+        assertTrue(FileSearch.search(index, "差旅").isEmpty())
+        assertTrue(index.postings.keys.none { it == "住宿" || it == "差旅" })
+    }
+
+    @Test
     fun queryIsCappedAndBlankResultsAreEmpty() {
         val index = FileSearch.build(listOf(meta("f-1", "预算表.xlsx")), now = 10L)
         assertTrue(index.postings.isNotEmpty())

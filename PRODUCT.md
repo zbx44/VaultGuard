@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.15.0（versionCode 33）
+> 当前版本：v1.16.0（versionCode 34）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 > 最后更新：2026-12-31。
 
@@ -14,14 +14,14 @@
 1. **手机丢了也不泄露**：所有条目、图片、视频在落盘前已用 AES-256-GCM 加密；主密码不落盘、不联网、不申请网络权限；磁盘上只有随机 ID 与密文。
 2. **主密码是唯一钥匙**：不提供指纹/生物识别（v1.4.0 起明确取消）；主密码至少 6 位，强度只提示不阻止；忘记主密码无法找回，只能靠加密备份恢复。
 3. **隐私资产不只密码**：除账号密码、银行卡、身份信息、动态口令外，把相册里的敏感图片、夸克/UC 下载的视频也加密收进同一保险箱，并能在 App 内安全查看/播放。
-4. **AI 是本地助手，不是云服务**：聊天找账号 / 找照片 / 找视频 / 整理相册 / 打标签由手机本地模型解析为严格的白名单指令，只能通过 `VaultService` 访问存储；写操作默认必须确认并记审计（v1.14.0 起可在设置中显式开启「低风险写操作不再确认」，仅打标签 / 加相册 / 文件改名生效），密码只在界面卡片展示、不进聊天文本与审计；模型、识别结果与输入图片全部留在手机内，断网或飞行模式全部功能可用。
+4. **AI 是本地助手，不是云服务**：聊天找账号 / 找照片 / 找视频 / 整理相册 / 打标签 / 为笔记与可读文件生成摘要与自动标签由手机本地模型解析为严格的白名单指令，只能通过 `VaultService` 访问存储；写操作默认必须确认并记审计（v1.14.0 起可在设置中显式开启「低风险写操作不再确认」，仅打标签 / 加相册 / 文件改名生效），密码只在界面卡片展示、不进聊天文本与审计；模型、识别结果与输入图片全部留在手机内，断网或飞行模式全部功能可用。
 5. **可视化、稳重、单手可用**：墨蓝 + 暖金 + 宣纸白视觉；聊天首屏 + 人工兜底入口；离开自动锁定；复制自动清剪贴板。
 
 目标用户：Android 9+ 手机上的单个个人用户，用来保存密码、证件、银行卡、动态口令以及不想留在相册/下载目录里的私密图片与视频，并用本地离线 AI 快速找回这些资产。
 
 ---
 
-## 2. 当前功能范围（v1.15.0 已交付）
+## 2. 当前功能范围（v1.16.0 已交付）
 
 ### 2.1 解锁与主密码
 
@@ -150,6 +150,17 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.24 笔记与可读文件的 AI 摘要和自动标签（v1.16.0）
+
+本轮按用户要求为笔记与可读取的文件增加本地 AI 摘要与自动标签，不改密文格式、不新增权限与持久化文件、不改 `llmcore`：
+
+- **生成什么**：`core/ai/AiDocDigest.kt` 用本地模型为笔记和可读取文件（txt / md / html / docx / xlsx / pptx）生成不超过 60 字的摘要与 3~5 个关键词标签（上限 5 个、每个 ≤12 字、去重、过滤纯符号）；提示词固定两行输出（摘要 / 标签），解析宽松兼容加粗、编号、中英文冒号、`#标签` 与回显的「输出：」，无结构化输出时退化为首句摘要 + `#tag`。
+- **存在哪里**：`Note` / `NoteMeta` / `FileMeta` 新增 `aiSummary/aiTags/aiSummaryAt/aiModel`（默认值，旧数据兼容），只写入原有加密笔记密文、加密笔记索引与加密文件清单；AI 标签与用户手写标签分开保存，展示/检索时 `allTags` 合并，**不修改用户标签**。
+- **怎么用**：笔记编辑页（已有笔记）与文件查看页顶部新增「AI 摘要与标签」卡片（`ui/common/AiDigest.kt`），点「生成 / 重新生成」调用 `VaultViewModel.generateNoteDigest / generateFileDigest`；笔记只对已保存正文生成（有未保存修改时按钮禁用并提示先保存），正文为空不可生成；文件不可查看/提取不到文字时提示不支持；修改笔记正文后旧的摘要与标签自动清空（只改标题或标签则保留）。
+- **展示与检索**：笔记列表、文件列表与聊天卡片优先显示「AI 摘要：…」并追加「AI·标签」胶囊；`NoteFulltext` / `FileSearch` 倒排索引纳入摘要与标签（AI 字段为空时文件索引与旧版一致），列表搜索与聊天 `search_notes/search_files` 均可命中，模型视图输出 `summary` 与合并标签；RAG 语料（`KnowledgeCorpus`）在笔记/文件片段前加「摘要：…」并携带自动标签。
+- **测试与构建**：新增 `AiDocDigestTest` 6，`NoteCipherTest`/`FileCipherTest`/`NoteFulltextTest`/`FileSearchTest`/`KnowledgeCorpusTest`/`FileToolsTest`/`NoteToolsTest` 各 +1；JVM 单测 **344/344** 通过；`assembleRelease` 成功，APK versionCode 34 / versionName 1.16.0（13,849,783 字节，SHA-256 `1d674110ff4dcacfb62d9fb0d17e707adc04cdf4d877a4bd744906d8fdc6297b`），权限与签名证书不变（无网络权限）。
+- **未做 / 待验证**：PDF / 旧版二进制 Office / 压缩包 / apk 等无法提取文字的文件不支持生成；真机上 0.8B 模型的摘要质量、标签相关度与单次生成耗时需实测。
 
 ### 2.23 文件全类型查看与下载、视频下载与文件正文 RAG（v1.15.0）
 
@@ -285,25 +296,27 @@
 | v1.14.0 | `f3cf746` | 两阶段域路由（规则选域 + 域内短提示词 + 歧义/LOW 退化 + 全量重试）与低风险免确认（`ToolRisk`，`auto_approve`，默认关闭） |
 | v1.14.1 | `c3a315b` | 视频描述完整性（60 字完整句、MAX_DESC 80、maxTokens 160、悬空分隔符清理、PROMPT_VERSION 2 自动/手动重建）与首次加密文件空间误判修复（`FileSpace`：目录先建再测、ENOSPC 归类） |
 | v1.15.0 | `e329654` | 文件全类型查看与下载（txt/md/html/docx/xlsx/pptx 内置查看、全部类型可下载）、视频下载到 `Movies/私语`、文件正文进入本地 RAG 语料 |
+| v1.16.0 | 见 Git 历史 | 笔记与可读文件（txt/md/html/docx/xlsx/pptx）本地 AI 摘要与自动标签（本地模型、加密保存、列表/聊天展示、进入搜索与 RAG 语料） |
 
 当前交付物：
 
-- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.15.0-release.apk`（最新正式包，旧版已清理只留最新）
-  - 大小 13,817,011 字节（≈13.18 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
-  - SHA-256 `98ac9cab90f65d3bd585ce4333eaaade6123d43187495670565afdb62104a855`
-  - versionCode 33 / versionName 1.15.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
+- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.16.0-release.apk`（最新正式包，旧版已清理只留最新）
+  - 大小 13,849,783 字节（≈13.21 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
+  - SHA-256 `1d674110ff4dcacfb62d9fb0d17e707adc04cdf4d877a4bd744906d8fdc6297b`
+  - versionCode 34 / versionName 1.16.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
   - 权限：仅 `READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限、无 `CAMERA`
 - `D:\workbuddy工作区\个人密码保险箱\模型\Qwen3.5-0.8B\`：`Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782…21dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cf…a2453`）；需用户复制到手机后于 App 内导入（不随 APK，不参与备份）
-- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.15.0）
-- `VaultGuard\release-mapping\mapping-1.15.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
+- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.16.0）
+- `VaultGuard\release-mapping\mapping-1.16.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
 
 ---
 
-## 4. 当前阶段目标（v1.15.0 已交付 → 下一版待确认）
+## 4. 当前阶段目标（v1.16.0 已交付 → 下一版待确认）
 
-v1.15.0 已按用户要求实现「文件全类型查看与下载、视频下载、文件正文 RAG」并交付（单测 331/331，APK 已归档并推送 `origin main`）；上一版 v1.14.1 见提交 `c3a315b`。当前阶段两件事：
+v1.16.0 已按用户要求实现「笔记与可读文件的本地 AI 摘要和自动标签」并交付（单测 344/344，APK 已归档并推送 `origin main`）；上一版 v1.15.0 见提交 `e329654`。当前阶段两件事：
 
 1. **真机验证（用户侧）**：
+   - 复验 v1.16.0：在已保存笔记的编辑页与可查看文件（txt / md / html / docx / xlsx / pptx）的查看页点「生成」，确认出现摘要与 3~5 个自动标签、列表与聊天卡片显示「AI 摘要：…」与「AI·标签」、搜索摘要/标签关键词能命中、问 RAG 资料能用到摘要标签；修改笔记正文保存后旧摘要应清空并提示重新生成，未保存修改时生成按钮禁用；PDF / 旧版 Office / 压缩包查看页提示不支持生成；观察 0.8B 模型生成一次的耗时与摘要质量；
    - 复验 v1.15.0：导入 txt / md / html / docx / xlsx / pptx / pdf / zip / apk 并确认任意类型均可导入与「下载到手机」；列表与预览页查看文本类文件是否正常、长文件是否提示截断、PDF 与旧版 Office 是否给出下载引导；播放页下载视频是否出现在系统相册「私语」；聊天问文件内容（如「报销制度里住宿标准是多少」）是否命中文件正文并能在来源卡片点开预览；
    - 复验 v1.14.1 两项修复：视频 AI 描述是否完整通顺（含列举四盒药等场景）、旧视频是否自动/手动按新规则重建；首次导入加密文件（含大文件）是否成功且剩余空间判断正确；
    - 本地 0.8B 模型在 v1.14.0 两阶段路由下的实际表现：域内短提示词选对率、单次规划耗时（与 v1.13.0 对比）、低风险免确认开关开启/关闭时 `update_tags` / `add_to_album` / `rename_file` 的确认卡与「最近操作」里的 `auto_approve` 审计；
@@ -321,7 +334,7 @@ v1.15.0 已按用户要求实现「文件全类型查看与下载、视频下载
 
 | 优先级 | 方向 | 目标 | 说明 / 关键工作 |
 |---|---|---|---|
-| P0 | 真机反馈修复与验证 | v1.15.0 收口 | 优先于任何新功能；先复验文件查看/下载/视频下载/文件 RAG，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
+| P0 | 真机反馈修复与验证 | v1.16.0 收口 | 优先于任何新功能；先复验 AI 摘要/自动标签与文件查看/下载/RAG，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
 | P0 | 本地 AI 提速（纯 Kotlin） | 高频只读句 0 模型等待、规划更快 | 只读规则直达、域内示例按需裁剪、规划决策 LRU 缓存、自检 v2（预填充/解码分开计时）、重试提示词精简（详见 AI_EFFICIENCY.md A1~A6） |
 | P1 | 原生推理优化 | 预填充/超时/线程全面优化 | 遇换行即停、超时真正取消、线程按设备自选、提示词前缀 KV 复用、计时回传；需改 `llmcore`/`llm_bridge.cpp` 并重编 `libvaultllm.so`（B1~B7） |
 | P1 | 质量可度量 | 每次改动可回归 | 60~100 条仿真标注集（JVM 语料 + 可选真机「AI 基准」）；追问选项化 |

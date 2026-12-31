@@ -393,7 +393,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 // ---------------- 笔记域（v1.11）：search_notes / create_note / update_note / delete_note ----------------
                 ToolSpec(
                     name = TOOL_SEARCH_NOTES,
-                    description = "按关键词或标签检索加密笔记（只读；返回标题、命中片段与标签）",
+                    description = "按关键词或标签检索加密笔记（只读；返回标题、命中片段、AI 摘要与标签）",
                     domain = ToolDomain.NOTE,
                     keywords = listOf("笔记", "记录", "备忘", "note"),
                     argSchema = mapOf(
@@ -403,7 +403,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     ),
                     readOnly = true,
                     needConfirm = false,
-                    guide = "- search_notes|query=关键词 ：查笔记，query 是标题或正文里的关键词；不带 query 可列出最近笔记",
+                    guide = "- search_notes|query=关键词 ：查笔记，query 是标题、正文或 AI 摘要里的关键词；不带 query 可列出最近笔记",
                     argMaxLengths = mapOf("query" to 60, "tag" to 30),
                     argIntRanges = mapOf("limit" to 1..50),
                     execute = { args, service -> executeSearchNotes(args, service) }
@@ -498,7 +498,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 // ---------------- 文件域（v1.12）：search_files / rename_file / move_file / delete_file ----------------
                 ToolSpec(
                     name = TOOL_SEARCH_FILES,
-                    description = "按关键词或文件夹检索加密文件（只读；返回文件名、所在文件夹、类型与大小）",
+                    description = "按关键词、文件夹或标签检索加密文件（只读；返回文件名、所在文件夹、类型、大小与 AI 摘要）",
                     domain = ToolDomain.FILE,
                     keywords = listOf("文件", "文档", "文件夹", "file"),
                     argSchema = mapOf(
@@ -508,7 +508,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     ),
                     readOnly = true,
                     needConfirm = false,
-                    guide = "- search_files|query=关键词|folder=文件夹 ：查加密文件，query 是文件名里的关键词；folder 可省略，写文件夹名只查该文件夹（含子文件夹）",
+                    guide = "- search_files|query=关键词|folder=文件夹 ：查加密文件，query 是文件名、文件夹或文件内容 / AI 摘要标签里的关键词；folder 可省略，写文件夹名只查该文件夹（含子文件夹）",
                     argMaxLengths = mapOf("query" to FileSearch.MAX_QUERY, "folder" to FileSearch.MAX_FOLDER),
                     argIntRanges = mapOf("limit" to 1..50),
                     execute = { args, service -> executeSearchFiles(args, service) }
@@ -924,9 +924,11 @@ class ToolRegistry(specs: List<ToolSpec>) {
                         addJsonObject {
                             put("id", note.id)
                             put("title", note.title)
-                            if (note.tags.isNotEmpty()) {
-                                putJsonArray("tags") { note.tags.forEach { add(it) } }
+                            val tags = (note.tags + note.aiTags).filter { it.isNotBlank() }.distinct()
+                            if (tags.isNotEmpty()) {
+                                putJsonArray("tags") { tags.forEach { add(it) } }
                             }
+                            if (note.aiSummary.isNotBlank()) put("summary", note.aiSummary.take(120))
                             if (note.snippet.isNotBlank()) put("snippet", note.snippet.take(80))
                             put("charCount", note.charCount)
                             put("updatedAt", note.updatedAt)
@@ -1038,6 +1040,10 @@ class ToolRegistry(specs: List<ToolSpec>) {
                             if (file.folder.isNotBlank()) put("folder", file.folder)
                             put("type", FileSearch.typeLabel(file.name, file.mime))
                             put("size", file.size)
+                            if (file.tags.isNotEmpty()) {
+                                putJsonArray("tags") { file.tags.forEach { add(it) } }
+                            }
+                            if (file.aiSummary.isNotBlank()) put("summary", file.aiSummary.take(120))
                             put("updatedAt", file.updatedAt)
                         }
                     }

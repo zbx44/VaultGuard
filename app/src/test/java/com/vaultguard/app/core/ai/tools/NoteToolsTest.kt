@@ -45,6 +45,28 @@ class NoteToolsTest {
     )
 
     @Test
+    fun searchNotesIncludesAiSummaryAndAutoTagsInModelView() = runTest {
+        val service = FakeVaultService().apply {
+            notes.add(
+                sampleNote().copy(
+                    aiSummary = "会议形成了出差报销标准与流程",
+                    aiTags = listOf("财务", "报销"),
+                    aiSummaryAt = 500L,
+                    aiModel = "Qwen3.5-0.8B-Q4_K_M"
+                )
+            )
+        }
+        val out = executor(service).invoke("search_notes", ActionArgs(query = "报销"), AuditActor.AI)
+        assertTrue(out.ok)
+        val card = out.uiView as ResultCardData.Notes
+        assertEquals(listOf("note-1"), card.notes.map { it.id })
+        assertEquals("会议形成了出差报销标准与流程", card.notes.first().aiSummary)
+        assertEquals(listOf("财务", "报销"), card.notes.first().aiTags)
+        assertTrue(out.modelView.contains("\"summary\":\"会议形成了出差报销标准与流程\""))
+        assertTrue(out.modelView.contains("\"tags\":[\"工作\",\"财务\",\"报销\"]"))
+    }
+
+    @Test
     fun createNoteRequiresConfirmThenSavesWithoutLeakingContent() = runTest {
         val service = FakeVaultService()
         val audit = InMemoryAuditLog()

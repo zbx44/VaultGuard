@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaultguard.app.core.file.FileView
 import com.vaultguard.app.core.file.FileViewKind
+import com.vaultguard.app.ui.common.AiDigestCard
 import com.vaultguard.app.ui.common.IconTile
 import com.vaultguard.app.ui.common.PillBadge
 
@@ -38,14 +39,19 @@ import com.vaultguard.app.ui.common.PillBadge
  * - 纯文本 / Markdown / 代码类文本、HTML（已转纯文本）、Word(docx) / Excel(xlsx) / PowerPoint(pptx) 直接展示提取后的内容；
  * - 文本可长按选择复制；内容过长时只显示前一部分并提示下载查看完整内容；
  * - PDF、旧版二进制 Office、压缩包、安装包等提示“下载后用其他应用打开”；
- * - 右上角始终提供「下载」（通过系统文件选择器另存解密后的原文件）。
+ * - 右上角始终提供「下载」（通过系统文件选择器另存解密后的原文件）；
+ * - v1.16：可查看的文件在正文上方展示「AI 摘要与标签」卡片，可生成 / 重新生成（本地模型，结果加密保存在文件清单）。
  */
 @Composable
 fun FilePreviewScreen(
     preview: FileView?,
     name: String,
     loading: Boolean,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    busy: Boolean = false,
+    aiSummary: String = "",
+    aiTags: List<String> = emptyList(),
+    onGenerateDigest: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -110,6 +116,15 @@ fun FilePreviewScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 6.dp)
             ) {
+                AiDigestCard(
+                    summary = aiSummary,
+                    tags = aiTags,
+                    busy = busy,
+                    canGenerate = !busy,
+                    emptyHint = "还没有生成。点「生成」让本地模型阅读这个文件的内容，自动写出摘要和标签。",
+                    onGenerate = onGenerateDigest,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
                 SelectionContainer {
                     Text(
                         text = preview.text,

@@ -8,7 +8,8 @@ import java.util.Locale
 /**
  * 文件域检索与命名规范化（纯 Kotlin，无 Android 依赖，可在 JVM 单测中验证）：
  * - 分词复用笔记域同款 [NoteFulltext.weightedTokens]（中文单字 + 双字 bigram，英文/数字小写单词）；
- * - 索引文本 = 文件名 + 文件夹路径 + 类型标签（如 PDF / 表格 / 图片），支持按名称、文件夹、类型查文件；
+ * - 索引文本 = 文件名 + 文件夹路径 + 类型标签（如 PDF / 表格 / 图片）+ AI 摘要与自动标签（v1.16，若有），
+ *   支持按名称、文件夹、类型与 AI 摘要 / 标签查文件；
  * - 虚拟文件夹只是清单里的路径字符串（"" 为根目录），无真实目录结构，重命名/移动都只改加密清单；
  * - 回收站文件不进入倒排索引。
  */
@@ -128,6 +129,15 @@ object FileSearch {
             append('\n')
         }
         append(typeLabel(meta.name, meta.mime))
+        // v1.16：AI 摘要与自动标签也进入索引（无摘要 / 标签的文件索引内容与之前一致）
+        if (meta.aiTags.isNotEmpty()) {
+            append('\n')
+            append(meta.aiTags.joinToString(" "))
+        }
+        if (meta.aiSummary.isNotBlank()) {
+            append('\n')
+            append(meta.aiSummary)
+        }
     }
 
     /** 由一组文件元数据全量重建倒排索引（回收站文件不入索引） */

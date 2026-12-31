@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.model.Note
 import com.vaultguard.app.core.model.NoteMeta
+import com.vaultguard.app.ui.common.AiDigestCard
 import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.AppOutlinedButton
 import com.vaultguard.app.ui.common.ConfirmDialog
@@ -118,7 +119,7 @@ fun NotesListScreen(
             }
         )
         Text(
-            text = "笔记正文逐条加密保存；搜索走本地加密倒排索引，不联网。",
+            text = "笔记正文逐条加密保存；搜索走本地加密倒排索引（含 AI 摘要与标签），不联网。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
@@ -159,7 +160,9 @@ fun NotesListScreen(
                         NoteRowCard(
                             title = meta.title,
                             preview = meta.preview,
+                            aiSummary = meta.aiSummary,
                             tags = meta.tags,
+                            aiTags = meta.aiTags,
                             metaLine = "更新于 ${formatNoteTime(meta.updatedAt)} · ${meta.charCount} 字",
                             onClick = { onOpen(meta.id) },
                             onDelete = { pendingDelete = meta }
@@ -186,7 +189,9 @@ fun NotesListScreen(
                         NoteRowCard(
                             title = hit.title,
                             preview = hit.snippet,
+                            aiSummary = hit.aiSummary,
                             tags = hit.tags,
+                            aiTags = hit.aiTags,
                             metaLine = "更新于 ${formatNoteTime(hit.updatedAt)} · ${hit.charCount} 字",
                             onClick = { onOpen(hit.id) },
                             onDelete = null
@@ -248,7 +253,9 @@ private fun NoteRowCard(
     tags: List<String>,
     metaLine: String,
     onClick: () -> Unit,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    aiSummary: String = "",
+    aiTags: List<String> = emptyList()
 ) {
     Card(
         modifier = Modifier
@@ -290,21 +297,30 @@ private fun NoteRowCard(
                     }
                 }
             }
-            if (preview.isNotBlank()) {
+            // 生成过 AI 摘要的笔记优先展示摘要（更短更有用），否则展示正文开头
+            val previewText = if (aiSummary.isNotBlank()) "AI 摘要：$aiSummary" else preview
+            if (previewText.isNotBlank()) {
                 Text(
-                    text = preview,
+                    text = previewText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = if (aiSummary.isNotBlank()) 3 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (tags.isNotEmpty()) {
+            if (tags.isNotEmpty() || aiTags.isNotEmpty()) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     tags.forEach { tag -> PillBadge(text = "#$tag") }
+                    aiTags.forEach { tag ->
+                        PillBadge(
+                            text = "AI·$tag",
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
                 }
             }
         }
@@ -322,7 +338,10 @@ fun NoteEditorScreen(
     loadNote: suspend (String) -> Note?,
     onSave: (id: String?, title: String, content: String, tags: List<String>) -> Unit,
     onDelete: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    aiSummary: String = "",
+    aiTags: List<String> = emptyList(),
+    onGenerateDigest: (String) -> Unit = {}
 ) {
     var loading by remember(noteId) { mutableStateOf(noteId != null) }
     var notFound by remember(noteId) { mutableStateOf(false) }
@@ -330,6 +349,10 @@ fun NoteEditorScreen(
     var content by remember(noteId) { mutableStateOf("") }
     var tagsInput by remember(noteId) { mutableStateOf("") }
     var confirmDelete by remember(noteId) { mutableStateOf(false) }
+    // 载入时的原始值：用于判断是否有未保存的修改（有修改时不允许生成摘要，避免摘要与已保存正文不一致）
+    var originalTitle by remember(noteId) { mutableStateOf("") }
+    var originalContent by remember(noteId) { mutableStateOf("") }
+    var originalTags by remember(noteId) { mutableStateOf(emptyList<String>()) }
 
     LaunchedEffect(noteId) {
         if (noteId != null) {
@@ -340,6 +363,9 @@ fun NoteEditorScreen(
                 title = note.title
                 content = note.content
                 tagsInput = note.tags.joinToString("，")
+                originalTitle = note.title
+                originalContent = note.content
+                originalTags = note.tags
             }
             loading = false
         }
@@ -409,6 +435,26 @@ fun NoteEditorScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (noteId != null) {
+                val dirty = title.trim() != originalTitle.trim() ||
+                    content.trim() != originalContent.trim() ||
+                    parseNoteTags(tagsInput) != originalTags
+                val canGenerate = !dirty && originalContent.isNotBlank()
+                val blockedReason = when {
+                    dirty -> "笔记有未保存的修改，请先保存后再生成，避免摘要与正文不一致。"
+                    originalContent.isBlank() -> "正文为空，无法生成摘要。"
+                    else -> null
+                }
+                AiDigestCard(
+                    summary = aiSummary,
+                    tags = aiTags,
+                    busy = busy,
+                    canGenerate = canGenerate,
+                    blockedReason = blockedReason,
+                    emptyHint = "还没有生成。点「生成」让本地模型阅读这条已保存的笔记，自动写出摘要和标签。",
+                    onGenerate = { onGenerateDigest(noteId) }
+                )
+            }
             AppButton(
                 text = if (noteId == null) "保存笔记" else "保存修改",
                 enabled = !busy && (title.isNotBlank() || content.isNotBlank()),
