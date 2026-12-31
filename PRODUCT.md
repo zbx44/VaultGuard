@@ -1,7 +1,7 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.14.1（versionCode 32）
+> 当前版本：v1.15.0（versionCode 33）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
 > 最后更新：2026-12-31。
 
@@ -21,7 +21,7 @@
 
 ---
 
-## 2. 当前功能范围（v1.14.1 已交付）
+## 2. 当前功能范围（v1.15.0 已交付）
 
 ### 2.1 解锁与主密码
 
@@ -151,6 +151,17 @@
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
 
+### 2.23 文件全类型查看与下载、视频下载与文件正文 RAG（v1.15.0）
+
+本轮按用户要求补齐三项能力，不改密文格式、不新增权限与持久化文件、不改 `llmcore`：
+
+- **文件类型不限、全部可下载**：导入选择器为 `*/*`（无扩展名 / MIME 白名单），Word、PDF、Excel、txt、html、md、压缩包、apk 等任意文件都能加密保存；每个文件的列表操作框新增「下载到手机」，预览页右上角也有「下载」，经系统「另存为」`CreateDocument` 流式解密写出，不改动原密文。
+- **文本类文件直接查看**：新增 `core/file/FilePreview.kt`（纯 Kotlin）判定并提取可读文本——txt / md / 日志 / 代码类（UTF-8 与 UTF-16 BOM、GB18030 回退）、HTML（剥离脚本/样式/标签并解码实体转纯文本）、Word `.docx`、Excel `.xlsx`、PowerPoint `.pptx`（ZipInputStream + DOM 解析 OOXML，不引第三方库、不解压到磁盘）；文本类上限 512 KiB、Office 上限 8 MiB、单条目解压 8 MiB、展示 20,000 字（超长按行截断并提示）。PDF、旧版二进制 `.doc/.xls/.ppt`、压缩包、apk 等提示「下载后用其他应用打开」。新增 `ui/files/FilePreviewScreen.kt` 与 `Route.FilePreview`。
+- **视频可下载**：视频播放页顶栏新增下载按钮，流式解密 SYV1 分块密文写入系统媒体库 `Movies/私语`（Android 10+ MediaStore、Android 9 写公共目录并扫描），不产生临时明文文件；Android 9 沿用既有存储权限申请。
+- **基于文件的 AI RAG 问答**：可读取文本的文件（txt / md / html / docx / xlsx / pptx，≤ 8 MiB）的内容经 `VaultRepository.fileTextsForRag()` 解密提取并内存缓存（`DomainMemory` 的 `files` 域，锁定清空），进入 `KnowledgeCorpus.fileDocs` 按 240 字 / 重叠 40 字 / 每文件最多 4,000 字、16 块切分；`ask_vault` 可检索文件正文并回答，来源卡片列出文件，点击直接打开文件查看页。二进制、PDF、旧版 Office 等仍只按文件名/文件夹/类型参与检索。
+- **测试与构建**：`FilePreviewTest` 9、`KnowledgeCorpusTest` +2、`RagToolsTest` +1（无命中提示文案改为「文件内容」）；JVM 单测 **331/331** 通过；`assembleRelease` 成功，APK versionCode 33 / versionName 1.15.0（13,817,011 字节，SHA-256 `98ac9cab90f65d3bd585ce4333eaaade6123d43187495670565afdb62104a855`），权限与签名证书不变（无网络权限）。
+- **未做 / 待验证**：旧版二进制 Office（`.doc/.xls/.ppt`）与 PDF 暂不支持内置提取文字；真机上 Office 大文件解密提取耗时、0.8B 模型对文件正文作答的质量需实测。
+
 ### 2.22 视频描述完整性与文件导入空间误判修复（v1.14.1）
 
 本轮修复两处用户反馈问题，不改动加密格式、权限与 `llmcore`：① 视频 AI 分析的画面描述被截成半句；② 首次导入加密文件提示“手机剩余空间不足”。
@@ -273,25 +284,27 @@
 | v1.13.0 | `e64be1a` | 本地 RAG：语料内存组装 + BM25/字符 bigram/覆盖度混合检索 + `ask_vault` + 来源卡与摘录降级 |
 | v1.14.0 | `f3cf746` | 两阶段域路由（规则选域 + 域内短提示词 + 歧义/LOW 退化 + 全量重试）与低风险免确认（`ToolRisk`，`auto_approve`，默认关闭） |
 | v1.14.1 | `c3a315b` | 视频描述完整性（60 字完整句、MAX_DESC 80、maxTokens 160、悬空分隔符清理、PROMPT_VERSION 2 自动/手动重建）与首次加密文件空间误判修复（`FileSpace`：目录先建再测、ENOSPC 归类） |
+| v1.15.0 | 见 Git 历史 | 文件全类型查看与下载（txt/md/html/docx/xlsx/pptx 内置查看、全部类型可下载）、视频下载到 `Movies/私语`、文件正文进入本地 RAG 语料 |
 
 当前交付物：
 
-- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.14.0-release.apk`（最新正式包，旧版已清理只留最新）
-  - 大小 13,751,475 字节（≈13.11 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
-  - SHA-256 `17501bf18bc8a3ccb25c4a8ff04c291b5a1741706ce694d7edecfae9e3eb85b9`
-  - versionCode 31 / versionName 1.14.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
+- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.15.0-release.apk`（最新正式包，旧版已清理只留最新）
+  - 大小 13,817,011 字节（≈13.18 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
+  - SHA-256 `98ac9cab90f65d3bd585ce4333eaaade6123d43187495670565afdb62104a855`
+  - versionCode 33 / versionName 1.15.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
   - 权限：仅 `READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限、无 `CAMERA`
 - `D:\workbuddy工作区\个人密码保险箱\模型\Qwen3.5-0.8B\`：`Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782…21dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cf…a2453`）；需用户复制到手机后于 App 内导入（不随 APK，不参与备份）
-- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.14.1）
-- `VaultGuard\release-mapping\mapping-1.14.1.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
+- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.15.0）
+- `VaultGuard\release-mapping\mapping-1.15.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
 
 ---
 
-## 4. 当前阶段目标（v1.14.1 已修复交付 → v1.15.0 待确认）
+## 4. 当前阶段目标（v1.15.0 已交付 → 下一版待确认）
 
-v1.14.1 已修复两处用户反馈问题并交付（单测 319/319，APK 已归档并推送 `origin main`）；上一版 v1.14.0 见提交 `f3cf746`。当前阶段两件事：
+v1.15.0 已按用户要求实现「文件全类型查看与下载、视频下载、文件正文 RAG」并交付（单测 331/331，APK 已归档并推送 `origin main`）；上一版 v1.14.1 见提交 `c3a315b`。当前阶段两件事：
 
 1. **真机验证（用户侧）**：
+   - 复验 v1.15.0：导入 txt / md / html / docx / xlsx / pptx / pdf / zip / apk 并确认任意类型均可导入与「下载到手机」；列表与预览页查看文本类文件是否正常、长文件是否提示截断、PDF 与旧版 Office 是否给出下载引导；播放页下载视频是否出现在系统相册「私语」；聊天问文件内容（如「报销制度里住宿标准是多少」）是否命中文件正文并能在来源卡片点开预览；
    - 复验 v1.14.1 两项修复：视频 AI 描述是否完整通顺（含列举四盒药等场景）、旧视频是否自动/手动按新规则重建；首次导入加密文件（含大文件）是否成功且剩余空间判断正确；
    - 本地 0.8B 模型在 v1.14.0 两阶段路由下的实际表现：域内短提示词选对率、单次规划耗时（与 v1.13.0 对比）、低风险免确认开关开启/关闭时 `update_tags` / `add_to_album` / `rename_file` 的确认卡与「最近操作」里的 `auto_approve` 审计；
    - v1.9.7 起的视频 AI 索引、v1.11.0 笔记、v1.12.0 文件、v1.13.0 RAG 回答与来源卡的真实话术回归；
@@ -308,7 +321,7 @@ v1.14.1 已修复两处用户反馈问题并交付（单测 319/319，APK 已归
 
 | 优先级 | 方向 | 目标 | 说明 / 关键工作 |
 |---|---|---|---|
-| P0 | 真机反馈修复与验证 | v1.14.1 收口 | 优先于任何新功能；先复验视频描述完整性与首次加密文件空间判断，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
+| P0 | 真机反馈修复与验证 | v1.15.0 收口 | 优先于任何新功能；先复验文件查看/下载/视频下载/文件 RAG，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
 | P0 | 本地 AI 提速（纯 Kotlin） | 高频只读句 0 模型等待、规划更快 | 只读规则直达、域内示例按需裁剪、规划决策 LRU 缓存、自检 v2（预填充/解码分开计时）、重试提示词精简（详见 AI_EFFICIENCY.md A1~A6） |
 | P1 | 原生推理优化 | 预填充/超时/线程全面优化 | 遇换行即停、超时真正取消、线程按设备自选、提示词前缀 KV 复用、计时回传；需改 `llmcore`/`llm_bridge.cpp` 并重编 `libvaultllm.so`（B1~B7） |
 | P1 | 质量可度量 | 每次改动可回归 | 60~100 条仿真标注集（JVM 语料 + 可选真机「AI 基准」）；追问选项化 |

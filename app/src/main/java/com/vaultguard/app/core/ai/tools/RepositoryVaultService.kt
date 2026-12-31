@@ -251,12 +251,15 @@ class RepositoryVaultService(private val repository: VaultRepository) : VaultSer
             if (!entry.isVideo) continue
             runCatching { repository.readVideoSegmentIndex(entry.id) }.getOrNull()?.let { videoIndexes[entry.id] = it }
         }
+        // v1.15：文本 / HTML / docx / xlsx / pptx 等可提取正文的文件解密取文本（内存缓存，锁库清空），进入 RAG 语料
+        val fileTexts = runCatching { repository.fileTextsForRag() }.getOrDefault(emptyMap())
         return KnowledgeCorpus.build(
             items = repository.items(),
             notes = notes,
             files = files,
             media = media,
-            videoIndexes = videoIndexes
+            videoIndexes = videoIndexes,
+            fileTexts = fileTexts
         )
     }
 

@@ -623,7 +623,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                 // ---------------- 本地 RAG（v1.13）：ask_vault（只读；混合检索 + 本地模型基于资料回答） ----------------
                 ToolSpec(
                     name = TOOL_ASK_VAULT,
-                    description = "根据笔记、文件、账号备注与照片/视频描述等本地资料回答问题（只读；只依据检索到的资料，不编造）",
+                    description = "根据笔记、文件内容、账号备注与照片/视频描述等本地资料回答问题（只读；只依据检索到的资料，不编造）",
                     domain = ToolDomain.RAG,
                     keywords = listOf("资料", "记过", "笔记里", "之前说", "ask", "rag"),
                     argSchema = mapOf(
@@ -632,7 +632,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                     ),
                     readOnly = true,
                     needConfirm = false,
-                    guide = "- ask_vault|question=问题 ：问保险箱里记过的内容（笔记/文件/账号备注/照片描述），question 写核心问题",
+                    guide = "- ask_vault|question=问题 ：问保险箱里记过的内容（笔记/文件内容/账号备注/照片描述），question 写核心问题",
                     argMaxLengths = mapOf("question" to RagPrompts.MAX_QUESTION),
                     argIntRanges = mapOf("limit" to 1..LocalRag.MAX_LIMIT),
                     requiredArgs = listOf("question"),
@@ -1125,7 +1125,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                         put("reason", "empty_corpus")
                     }.toString(),
                     card = null,
-                    text = "保险箱里还没有可用于回答的资料（笔记、文件、账号备注或照片/视频描述）。"
+                    text = "保险箱里还没有可用于回答的资料（笔记、文件内容、账号备注或照片/视频描述）。"
                 )
             }
             val hits = LocalRag.search(LocalRag.build(docs), question, limit)
@@ -1136,7 +1136,7 @@ class ToolRegistry(specs: List<ToolSpec>) {
                         put("found", 0)
                     }.toString(),
                     card = null,
-                    text = "没有在笔记、文件、账号备注或照片/视频描述里找到相关资料。可以换个说法，或直接到对应入口查看。"
+                    text = "没有在笔记、文件内容、账号备注或照片/视频描述里找到相关资料。可以换个说法，或直接到对应入口查看。"
                 )
             }
             val generated = answerer?.let { engine ->

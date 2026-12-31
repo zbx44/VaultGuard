@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material3.DropdownMenu
@@ -68,6 +69,7 @@ import kotlinx.coroutines.isActive
  *  - 右下角设置（替换系统控制条默认齿轮）提供「查看 AI 分析」与「查看标签」（可修改标签）；
  *    播放速度由页面顶部倍速下拉选择，设置里不重复放置；
  *  - AI 分析弹窗以时间轴卡片展示每 60 秒抽帧得到的画面描述与标签，点击时间点可 seek 到对应位置；
+ *  - 顶栏「下载」把视频解密后保存到系统媒体库 Movies/私语（流式写入，不落临时明文文件）；
  *  - 切到后台自动暂停；离开页面或保险箱锁定时释放播放器、清空内存缓冲。
  */
 @UnstableApi
@@ -80,6 +82,8 @@ fun VideoPlayerScreen(
     onBack: () -> Unit,
     onAddToAlbum: () -> Unit,
     onTrash: () -> Unit,
+    /** 下载：把加密视频解密后保存到系统媒体库 Movies/私语（v1.15） */
+    onDownload: () -> Unit = {},
     onMessage: (String) -> Unit,
     /** 起始播放位置（毫秒）：从视频搜索结果/详情命中时间点跳转时 seek 到对应位置 */
     startPositionMs: Long = 0L,
@@ -281,6 +285,13 @@ fun VideoPlayerScreen(
                         )
                     }
                 }
+            }
+            IconButton(onClick = onDownload) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "下载视频到相册",
+                    tint = Color.White
+                )
             }
             IconButton(onClick = onAddToAlbum) {
                 Icon(

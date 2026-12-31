@@ -266,8 +266,9 @@ interface VaultService {
     // ---------------- 本地 RAG（v1.13；默认实现便于测试用 fake 只覆盖所需方法） ----------------
 
     /**
-     * 本地 RAG 语料（只读）：由仓储从有效笔记、文件清单、账号条目的非敏感字段、
-     * 媒体 AI 描述与视频片段文本组装；密码 / 完整卡号 / 证件号 / OTP 密钥等敏感字段绝不进入语料。
+     * 本地 RAG 语料（只读）：由仓储从有效笔记、文件清单与可读文件正文（txt / md / html / docx / xlsx / pptx）、
+     * 账号条目的非敏感字段、媒体 AI 描述与视频片段文本组装；
+     * 密码 / 完整卡号 / 证件号 / OTP 密钥等敏感字段绝不进入语料。
      */
     suspend fun knowledgeDocs(): List<KnowledgeDoc> = emptyList()
 }

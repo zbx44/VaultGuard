@@ -39,7 +39,9 @@ data class KnowledgeDoc(
 /**
  * 本地 RAG 语料构建（纯 Kotlin，无 Android 依赖）：
  * - 笔记：标题 + 标签 + 正文按约 240 字一块切分（块间重叠 40 字，每篇最多 8 块，超出部分不索引）；
- * - 文件：文件名 + 虚拟文件夹 + 类型标签（文件内容为二进制密文，不进入语料）；
+ * - 文件：文件名 + 虚拟文件夹 + 类型标签；若已解密提取到正文（txt / md / html / docx / xlsx / pptx，
+ *   v1.15 起），则按与笔记相同的口径切块（每篇最多 [MAX_CHUNKS_PER_FILE] 块、最多 [MAX_FILE_CHARS] 字）后入语料，
+ *   文件名保留在 title 中参与标题加权；二进制 / 无法提取的文件只保留元数据；
  * - 账号：只取标题、类型、标签与**非敏感字段**（用户名 / 网址 / 备注 / 银行 / 持卡人 / 姓名 /
  *   归属 / 动态口令发行方与账户 / 非 SECRET 自定义字段 / 卡号后四位）；
  *   **密码、完整卡号、证件号、动态口令密钥、SECRET 自定义字段一律不进入语料**；安全笔记不入语料；
@@ -51,17 +53,23 @@ object KnowledgeCorpus {
     const val CHUNK_OVERLAP = 40
     const val MAX_CHUNKS_PER_NOTE = 8
     const val MAX_NOTE_CHARS = 2_000
+    const val MAX_FILE_CHARS = 4_000
+    const val MAX_CHUNKS_PER_FILE = 16
     const val MAX_ACCOUNT_NOTE = 400
     const val MAX_MEDIA_TEXT = 1_200
     const val MAX_SEGMENTS = 20
     const val UNTITLED_MEDIA = "未命名媒体"
 
+    /**
+     * @param fileTexts 文件 ID → 已提取的纯文本正文（来自仓储的 FilePreview 提取；没有正文的文件传空或省略）
+     */
     fun build(
         items: List<VaultItem>,
         notes: List<Note>,
         files: List<FileMeta>,
         media: List<MediaEntry>,
-        videoIndexes: Map<String, VideoSegmentIndex> = emptyMap()
+        videoIndexes: Map<String, VideoSegmentIndex> = emptyMap(),
+        fileTexts: Map<String, String> = emptyMap()
     ): List<KnowledgeDoc> {
         val out = ArrayList<KnowledgeDoc>()
         for (note in notes) {
@@ -70,7 +78,7 @@ object KnowledgeCorpus {
         }
         for (file in files) {
             if (file.isTrashed) continue
-            out.add(fileDoc(file))
+            out.addAll(fileDocs(file, fileTexts[file.id].orEmpty()))
         }
         for (item in items) {
             accountDoc(item)?.let { out.add(it) }
@@ -100,11 +108,11 @@ object KnowledgeCorpus {
         }
     }
 
-    internal fun chunkText(text: String): List<String> {
+    internal fun chunkText(text: String, maxChunks: Int = MAX_CHUNKS_PER_NOTE): List<String> {
         if (text.isEmpty()) return listOf("")
         val chunks = ArrayList<String>()
         var start = 0
-        while (start < text.length && chunks.size < MAX_CHUNKS_PER_NOTE) {
+        while (start < text.length && chunks.size < maxChunks) {
             var end = minOf(start + CHUNK_CHARS, text.length)
             if (end < text.length) {
                 val window = text.substring(start, end)
@@ -124,6 +132,30 @@ object KnowledgeCorpus {
         return if (chunks.isEmpty()) listOf("") else chunks
     }
 
+    /**
+     * 文件的语料片段：
+     * - 没有可读正文（二进制、旧版 Office、PDF、过大等）时退化为单条元数据文档（[fileDoc]）；
+     * - 有正文时按正文切块（每块 id 为 `file:<id>:<块序号>`，title 保持文件名以便标题加权与来源展示）。
+     */
+    fun fileDocs(meta: FileMeta, content: String = ""): List<KnowledgeDoc> {
+        val clean = content.trim().take(MAX_FILE_CHARS)
+        if (clean.isEmpty()) return listOf(fileDoc(meta))
+        val title = meta.name.ifBlank { FileSearch.UNTITLED }
+        return chunkText(clean, MAX_CHUNKS_PER_FILE).mapIndexed { index, chunk ->
+            KnowledgeDoc(
+                id = "file:${meta.id}:$index",
+                kind = KnowledgeKind.FILE,
+                refId = meta.id,
+                title = title,
+                text = chunk,
+                updatedAt = meta.updatedAt,
+                folder = meta.folder,
+                chunkIndex = index
+            )
+        }
+    }
+
+    /** 文件元数据文档（无正文可提取时使用）：只含类型标签与所在文件夹，不含任何路径 / 密文 */
     fun fileDoc(meta: FileMeta): KnowledgeDoc {
         val typeLabel = FileSearch.typeLabel(meta.name, meta.mime)
         val folder = FileSearch.folderLabel(meta.folder)

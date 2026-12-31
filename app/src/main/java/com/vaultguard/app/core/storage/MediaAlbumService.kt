@@ -181,6 +181,118 @@ object MediaAlbumService {
         return SavedImage(Uri.fromFile(file), file.name)
     }
 
+    /**
+     * 把解密后的视频流式写入系统媒体库的 Movies/私语 目录（v1.15「视频可下载」）：
+     * Android 10+ 走 MediaStore（无需权限），Android 9 及以下写公共 Movies 目录并触发媒体扫描；
+     * [write] 在 IO 线程内拿到输出流边解密边写入，不产生临时明文文件。
+     */
+    suspend fun saveVideoToGallery(
+        context: Context,
+        displayName: String?,
+        mimeType: String?,
+        write: suspend (java.io.OutputStream) -> Unit
+    ): GallerySaveResult = withContext(Dispatchers.IO) {
+        if (!hasGalleryWritePermission(context)) return@withContext GallerySaveResult.PermissionRequired
+        val safeMime = mimeType
+            ?.lowercase(Locale.US)
+            ?.takeIf { it.startsWith("video/") && it.length > "video/".length }
+            ?: "video/mp4"
+        val baseName = buildVideoGalleryFileName(displayName, safeMime)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveVideoScoped(context, baseName, safeMime, write)
+            } else {
+                saveVideoLegacy(context, baseName, safeMime, write)
+            }
+        }.fold(
+            onSuccess = { GallerySaveResult.Success(it.uri, it.name) },
+            onFailure = { GallerySaveResult.Failure(it.message ?: "写入媒体库失败") }
+        )
+    }
+
+    private suspend fun saveVideoScoped(
+        context: Context,
+        name: String,
+        mime: String,
+        write: suspend (java.io.OutputStream) -> Unit
+    ): SavedImage {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, mime)
+            put(
+                MediaStore.Video.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_MOVIES}${File.separator}${GALLERY_ALBUM_NAME}"
+            )
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("系统媒体库拒绝写入")
+        try {
+            val stream = resolver.openOutputStream(uri) ?: error("无法打开媒体库输出流")
+            stream.use { out ->
+                write(out)
+                out.flush()
+            }
+            val completed = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            resolver.update(uri, completed, null, null)
+            return SavedImage(uri, name)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun saveVideoLegacy(
+        context: Context,
+        name: String,
+        mime: String,
+        write: suspend (java.io.OutputStream) -> Unit
+    ): SavedImage {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+            GALLERY_ALBUM_NAME
+        )
+        if (!dir.exists() && !dir.mkdirs()) error("无法创建视频目录")
+        val file = uniqueFile(dir, name)
+        try {
+            FileOutputStream(file).use { out ->
+                write(out)
+                out.flush()
+            }
+        } catch (t: Throwable) {
+            runCatching { file.delete() }
+            throw t
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
+        return SavedImage(Uri.fromFile(file), file.name)
+    }
+
+    private fun buildVideoGalleryFileName(displayName: String?, mime: String): String {
+        val clean = displayName.orEmpty()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trim('.')
+            .take(80)
+        var name = clean.ifBlank {
+            "siyu_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.${videoExtensionFor(mime)}"
+        }
+        if (!name.contains('.')) name += ".${videoExtensionFor(mime)}"
+        return name
+    }
+
+    private fun videoExtensionFor(mime: String): String = when (mime) {
+        "video/webm" -> "webm"
+        "video/x-matroska" -> "mkv"
+        "video/3gpp" -> "3gp"
+        "video/quicktime" -> "mov"
+        "video/mp2t" -> "ts"
+        else -> "mp4"
+    }
+
     private fun uniqueFile(dir: File, name: String): File {
         var candidate = File(dir, name)
         if (!candidate.exists()) return candidate

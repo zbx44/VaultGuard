@@ -883,7 +883,7 @@ private fun RagCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "来自你的笔记、文件、账号备注与照片/视频描述",
+                        text = "来自你的笔记、文件内容、账号备注与照片/视频描述",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

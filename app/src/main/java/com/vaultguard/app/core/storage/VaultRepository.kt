@@ -28,8 +28,11 @@ import com.vaultguard.app.core.crypto.toBase64
 import com.vaultguard.app.core.crypto.wipe
 import com.vaultguard.app.core.file.FileCipher
 import com.vaultguard.app.core.file.FileCrypto
+import com.vaultguard.app.core.file.FilePreview
 import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.file.FileSpace
+import com.vaultguard.app.core.file.FileView
+import com.vaultguard.app.core.file.FileViewKind
 import com.vaultguard.app.core.media.DuplicateFinder
 import com.vaultguard.app.core.media.DuplicateGroupIds
 import com.vaultguard.app.core.media.ImageDigest
@@ -1280,6 +1283,8 @@ class VaultRepository(
 
     private var fileIndexCache: FileIndex? = null
     private var fileFulltextCache: FileFulltextIndex? = null
+    /** 文件明文预览 / RAG 文本的内存缓存（文件内容不可变，按文件 ID 缓存；锁库时清空） */
+    private val filePreviewCache = ConcurrentHashMap<String, FileView>()
 
     private val filesDir: File get() = File(store.rootDir, "files")
     private val filesIndexFile: File get() = File(filesDir, FILES_INDEX_FILE_NAME)
@@ -1574,6 +1579,106 @@ class VaultRepository(
         }
         persistFileMeta(vmk, workingIndex, fulltext)
         targets.size
+    }
+
+    /**
+     * 解密并提取文件内容用于应用内查看（v1.15）：txt / md / 日志 / 代码类文本、HTML、docx / xlsx / pptx；
+     * 文件不存在或已移入回收站返回 null；不可查看 / 过大 / 解析失败时返回带 message 的预览对象。
+     * 提取结果按文件 ID 缓存在内存（文件内容不可变），锁库时统一清空。
+     */
+    suspend fun previewFile(id: String): FileView? = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val meta = loadFileIndex(vmk).files.firstOrNull { it.id == id && !it.isTrashed } ?: return@withContext null
+        previewFileLocked(vmk, meta)
+    }
+
+    private fun previewFileLocked(vmk: ByteArray, meta: FileMeta): FileView {
+        filePreviewCache[meta.id]?.let { return it }
+        val kind = FilePreview.viewKind(meta.name, meta.mime)
+        val result = if (kind == FileViewKind.NONE) {
+            // 不可直接查看的类型不缓存，避免占内存（判断本身是纯字符串计算）
+            return FileView(
+                kind = kind,
+                message = "${FileSearch.typeLabel(meta.name, meta.mime)}类型暂不支持直接查看，请下载后用其他应用打开"
+            )
+        } else {
+            val limit = if (kind == FileViewKind.TEXT || kind == FileViewKind.MARKDOWN || kind == FileViewKind.HTML) {
+                FilePreview.MAX_TEXT_BYTES.toLong()
+            } else {
+                FilePreview.MAX_OFFICE_BYTES.toLong()
+            }
+            if (meta.size > limit) {
+                FileView(kind = kind, message = "文件较大（${humanSize(meta.size)}），请下载后用其他应用查看")
+            } else {
+                runCatching {
+                    val source = fileCipherFile(meta.id)
+                    if (!source.exists()) error("找不到文件密文")
+                    val out = ByteArrayOutputStream(meta.size.coerceIn(0L, 1L shl 24).toInt())
+                    FileCrypto.decryptToStream(source, vmk, meta.id, out)
+                    val extracted = FilePreview.extract(kind, out.toByteArray())
+                    when {
+                        extracted == null -> FileView(kind = kind, message = "无法解析这个文件的内容，请下载后用其他应用打开")
+                        extracted.text.isBlank() -> FileView(kind = kind, message = "文件里没有可显示的文本内容")
+                        else -> FileView(kind = kind, text = extracted.text, truncated = extracted.truncated)
+                    }
+                }.getOrElse { t ->
+                    FileView(kind = kind, message = "读取失败：${t.message ?: "未知错误"}")
+                }
+            }
+        }
+        if (result.viewable) filePreviewCache[meta.id] = result
+        return result
+    }
+
+    /**
+     * 有效且可提取文本的文件 → 明文文本（供本地 RAG 语料使用，v1.15）：
+     * 只处理 FilePreview 支持的类型（txt / md / html / docx / xlsx / pptx 等），复用预览缓存避免重复解密；
+     * 文本只存在内存，锁库时随 filePreviewCache 一起清空。
+     */
+    suspend fun fileTextsForRag(): Map<String, String> = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val active = loadFileIndex(vmk).files.filterNot { it.isTrashed }
+        val out = LinkedHashMap<String, String>()
+        for (meta in active) {
+            if (FilePreview.viewKind(meta.name, meta.mime) == FileViewKind.NONE) continue
+            if (meta.size > FilePreview.MAX_OFFICE_BYTES) continue
+            val preview = previewFileLocked(vmk, meta)
+            if (preview.viewable && preview.text.isNotBlank()) {
+                out[meta.id] = preview.text.take(FilePreview.MAX_RAG_CHARS)
+            }
+        }
+        out
+    }
+
+    /** 把文件解密后写入用户通过系统文件选择器指定的位置（SAF 输出流）；流式解密，不落临时明文文件 */
+    suspend fun exportFileToUri(context: Context, id: String, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val vmk = requireSession().masterKey
+        val meta = loadFileIndex(vmk).files.firstOrNull { it.id == id && !it.isTrashed } ?: return@withContext false
+        val source = fileCipherFile(meta.id)
+        if (!source.exists()) error("找不到文件密文")
+        val out = context.contentResolver.openOutputStream(uri) ?: error("无法打开所选保存位置")
+        out.use { FileCrypto.decryptToStream(source, vmk, meta.id, it) }
+        true
+    }
+
+    /**
+     * 把加密视频解密并保存到系统媒体库 Movies/私语（v1.15「视频可下载」）：
+     * 流式解密直接写入 MediaStore 输出流（Android 10+）或公共目录 + 媒体扫描（Android 9），不生成临时明文文件。
+     */
+    suspend fun downloadVideoToGallery(context: Context, entry: MediaEntry): GallerySaveResult =
+        MediaAlbumService.saveVideoToGallery(context, entry.name, entry.mime) { out ->
+            val vmk = requireSession().masterKey
+            val file = mediaStore.fileFor(entry.id)
+            if (!file.exists()) error("找不到这段视频的密文")
+            VideoCrypto.decryptToStream(file, vmk, entry.id, out)
+            out.flush()
+        }
+
+    private fun humanSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     /** 备份用：收集有效文件的密文与只含有效项的清单密文（清单是文件名的唯一来源，必须随备份导出） */
@@ -2057,6 +2162,7 @@ class VaultRepository(
         domainMemory.register("files") {
             fileIndexCache = null
             fileFulltextCache = null
+            filePreviewCache.clear()
         }
     }
 

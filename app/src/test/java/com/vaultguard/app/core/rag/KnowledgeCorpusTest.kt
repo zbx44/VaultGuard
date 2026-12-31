@@ -251,4 +251,43 @@ class KnowledgeCorpusTest {
         )
         assertTrue(docs.none { it.refId.contains("trash") || it.refId == "a-hidden" || it.id == "media:m-note" })
     }
+
+    @Test
+    fun fileDocsChunkExtractedTextAndFallBackToMetadataWhenEmpty() {
+        val meta = file(id = "f-1", name = "报销制度.docx", folder = "财务")
+        val content = "出差住宿标准：一线城市每晚不超过五百元。".repeat(60)
+        val docs = KnowledgeCorpus.fileDocs(meta, content)
+        assertTrue(docs.size in 2..KnowledgeCorpus.MAX_CHUNKS_PER_FILE)
+        assertEquals("file:f-1:0", docs.first().id)
+        assertTrue(docs.all { it.kind == KnowledgeKind.FILE && it.refId == "f-1" && it.title == "报销制度.docx" && it.folder == "财务" })
+        assertTrue(docs.all { it.text.length <= KnowledgeCorpus.CHUNK_CHARS })
+        assertTrue(docs.first().text.contains("出差住宿标准"))
+        assertEquals(listOf(0, 1), docs.take(2).map { it.chunkIndex })
+
+        // 没有正文时退回单条元数据文档（保持 id 与既有语料兼容）
+        val plain = KnowledgeCorpus.fileDocs(meta, "   ")
+        assertEquals(1, plain.size)
+        assertEquals("file:f-1", plain.single().id)
+        assertTrue(plain.single().text.contains("类型："))
+    }
+
+    @Test
+    fun buildIncludesExtractedFileTextAndSkipsTrashedFiles() {
+        val active = file(id = "f-1", name = "README.md", folder = "工作")
+        val trashed = file(id = "f-trash", name = "旧.md", deletedAt = 9L)
+        val docs = KnowledgeCorpus.build(
+            items = emptyList(),
+            notes = emptyList(),
+            files = listOf(active, trashed),
+            media = emptyList(),
+            fileTexts = mapOf(
+                "f-1" to "部署说明：先导入模型，再打开设置页自检。",
+                "f-trash" to "回收站里的文件内容不应进入语料"
+            )
+        )
+        assertEquals(listOf("file:f-1:0"), docs.map { it.id })
+        assertEquals(KnowledgeKind.FILE, docs.single().kind)
+        assertTrue(docs.single().text.contains("部署说明"))
+        assertTrue(docs.none { it.text.contains("回收站里的文件内容") })
+    }
 }

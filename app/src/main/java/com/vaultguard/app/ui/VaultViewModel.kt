@@ -31,6 +31,7 @@ import com.vaultguard.app.core.ai.tools.AuditEntry
 import com.vaultguard.app.core.ai.tools.FileSummary
 import com.vaultguard.app.core.ai.tools.NoteSummary
 import com.vaultguard.app.core.ai.video.VideoSegmentIndex
+import com.vaultguard.app.core.file.FileView
 import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.media.NoteImageProcessor
 import com.vaultguard.app.core.crypto.wipe
@@ -94,6 +95,12 @@ data class VaultUiState(
     val fileTrash: List<FileMeta> = emptyList(),
     /** 文件页当前所在虚拟文件夹（"" 为根目录） */
     val fileFolder: String = "",
+    /** 应用内文件预览（v1.15）：null 表示尚未加载完成或未打开；不可查看 / 过大时以 message 提示 */
+    val filePreview: FileView? = null,
+    /** 正在解密提取文件内容用于预览 */
+    val filePreviewLoading: Boolean = false,
+    /** 当前预览的文件名（加载中与不可查看时用于展示标题） */
+    val filePreviewName: String = "",
     /** UC 视频导入进度文字；null 表示当前没有导入任务 */
     val ucProgress: String? = null,
     /** UC 导入可读错误（格式不支持 / 空间不足 / 密钥问题等），由导入页弹窗展示 */
@@ -137,6 +144,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var toastJob: Job? = null
     private var clipboardJob: Job? = null
     private var aiCheckJob: Job? = null
+    /** 文件预览请求序号：快速切换文件时丢弃过期结果 */
+    private var filePreviewToken = 0
     /** 已为哪个「设备 + 模型版本」自动触发过自检，避免刷新时重复自动检测 */
     private var lastAutoCheckKey: String? = null
     private var backgroundElapsedRealtime: Long = 0L
@@ -796,6 +805,64 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun searchFilesForUi(query: String): List<FileSummary> {
         if (query.isBlank()) return emptyList()
         return runCatching { repository.searchFiles(query, null, 30) }.getOrDefault(emptyList())
+    }
+
+    /** 打开应用内文件预览：解密并提取文本（txt / md / html / docx / xlsx / pptx），其余类型提示下载查看 */
+    fun loadFilePreview(id: String) {
+        val token = ++filePreviewToken
+        _uiState.update {
+            it.copy(
+                filePreview = null,
+                filePreviewLoading = true,
+                filePreviewName = it.files.firstOrNull { meta -> meta.id == id }?.name.orEmpty()
+            )
+        }
+        viewModelScope.launch {
+            val name = _uiState.value.filePreviewName.ifEmpty {
+                runCatching { repository.fileMetas().firstOrNull { it.id == id }?.name }.getOrNull().orEmpty()
+            }
+            val preview = runCatching { repository.previewFile(id) }.getOrNull()
+            if (token != filePreviewToken) return@launch
+            _uiState.update {
+                it.copy(
+                    filePreview = preview,
+                    filePreviewLoading = false,
+                    filePreviewName = name.ifEmpty { it.filePreviewName }
+                )
+            }
+        }
+    }
+
+    /** 把加密文件解密下载到用户通过系统文件选择器指定的位置（SAF 输出流，不落临时明文） */
+    fun downloadFile(context: Context, meta: FileMeta, uri: Uri) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在下载：${meta.name.take(24)}") }
+            val result = runCatching { repository.exportFileToUri(context, meta.id, uri) }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            result.onSuccess { ok ->
+                if (ok) showToast("已下载「${meta.name.take(24)}」") else showToast("找不到这个文件（可能已移入回收站）")
+            }.onFailure { showToast("下载失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    /** 把加密视频解密并保存到系统媒体库 Movies/私语（流式解密，不落临时明文文件） */
+    fun downloadVideo(context: Context, entry: MediaEntry) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, progressText = "正在下载视频：${entry.name.take(24)}") }
+            val result = try {
+                repository.downloadVideoToGallery(context, entry)
+            } catch (t: Throwable) {
+                GallerySaveResult.Failure(t.message ?: "读取视频失败")
+            }
+            _uiState.update { it.copy(busy = false, progressText = null) }
+            when (result) {
+                is GallerySaveResult.Success -> showToast("已保存到相册：Movies/私语/${result.name}")
+                GallerySaveResult.PermissionRequired -> showToast("未授予存储权限，无法保存到相册")
+                is GallerySaveResult.Failure -> showToast("下载失败：${result.message}")
+            }
+        }
     }
 
     fun downloadNoteImage(context: Context, itemId: String, entry: MediaEntry) {
@@ -1462,9 +1529,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 noteTrash = emptyList(),
                 files = emptyList(),
                 fileTrash = emptyList(),
-                fileFolder = ""
+                fileFolder = "",
+                filePreview = null,
+                filePreviewLoading = false,
+                filePreviewName = ""
             )
         }
+        filePreviewToken++
         // 锁定时释放 :llm 进程中的模型内存（隐私 + 省内存），下次识别时按需重新加载
         viewModelScope.launch { runCatching { localLlm.releaseMemory() } }
         clipboardJob?.cancel()

@@ -9,6 +9,8 @@ import com.vaultguard.app.core.ai.action.ActionPlanner
 import com.vaultguard.app.core.ai.action.ActionPrompts
 import com.vaultguard.app.core.ai.action.ArgValue
 import com.vaultguard.app.core.ai.action.PlanParseResult
+import com.vaultguard.app.core.model.FileMeta
+import com.vaultguard.app.core.rag.KnowledgeCorpus
 import com.vaultguard.app.core.rag.KnowledgeDoc
 import com.vaultguard.app.core.rag.KnowledgeKind
 import com.vaultguard.app.core.rag.LocalRag
@@ -175,7 +177,7 @@ class RagToolsTest {
         val miss = executor(service, answerer).invoke("ask_vault", askArgs("今天天气怎么样"), AuditActor.AI)
         assertTrue(miss.ok)
         assertNull(miss.uiView)
-        assertTrue(miss.text.contains("没有在笔记、文件、账号备注或照片/视频描述里找到相关资料"))
+        assertTrue(miss.text.contains("没有在笔记、文件内容、账号备注或照片/视频描述里找到相关资料"))
         assertTrue(miss.modelView.contains("\"found\":0"))
         assertEquals(0, calls)
 
@@ -306,5 +308,33 @@ class RagToolsTest {
         assertTrue(prompt3.contains("示例3："))
         assertTrue(prompt3.contains("ask_vault"))
 
+    }
+
+    @Test
+    fun askVaultAnswersFromExtractedFileContentAndReturnsFileSource() = runTest {
+        val fileDocs = KnowledgeCorpus.fileDocs(
+            FileMeta(
+                id = "f-9",
+                name = "报销制度.docx",
+                folder = "财务",
+                mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                size = 2048L,
+                addedAt = 10L,
+                updatedAt = 50L
+            ),
+            "出差住宿标准：一线城市每晚不超过五百元，其他城市不超过三百元。报销需在出差结束后七个工作日内提交发票。"
+        )
+        val service = serviceWith(*fileDocs.toTypedArray())
+        val out = executor(service, answerer = null).invoke("ask_vault", askArgs("出差住宿标准是多少"), AuditActor.AI)
+        assertTrue(out.ok)
+        val card = out.uiView as ResultCardData.Rag
+        assertTrue(card.answer.contains("五百元"))
+        val source = card.sources.single()
+        assertEquals(KnowledgeKind.FILE, source.kind)
+        assertEquals("f-9", source.refId)
+        assertEquals("报销制度.docx", source.title)
+        assertEquals("财务", source.folder)
+        assertTrue(source.snippet.contains("住宿"))
+        assertFalse("文件正文不应进入模型视图", out.modelView.contains("五百元"))
     }
 }

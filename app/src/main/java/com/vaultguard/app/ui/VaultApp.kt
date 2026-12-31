@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vaultguard.app.core.ai.aiUnavailableReason
+import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.core.model.MediaEntry
 import com.vaultguard.app.core.model.VaultItem
 import com.vaultguard.app.core.storage.MediaAlbumService
@@ -69,6 +70,7 @@ import com.vaultguard.app.ui.common.AppButton
 import com.vaultguard.app.ui.common.ConfirmDialog
 import com.vaultguard.app.ui.common.ExternalLaunchNotifier
 import com.vaultguard.app.ui.common.LocalExternalLaunchNotifier
+import com.vaultguard.app.ui.files.FilePreviewScreen
 import com.vaultguard.app.ui.files.FilesListScreen
 import com.vaultguard.app.ui.media.AlbumPickerScreen
 import com.vaultguard.app.ui.media.DuplicateScreen
@@ -98,6 +100,8 @@ private sealed interface Route {
     data object Notes : Route
     data class NoteEditor(val id: String?) : Route
     data object Files : Route
+    /** 应用内文件查看：fromChat 为 true 时返回聊天首页，否则返回加密文件列表 */
+    data class FilePreview(val id: String, val fromChat: Boolean = false) : Route
     data object Media : Route
     data object PickAlbum : Route
     data class MediaViewer(val index: Int) : Route
@@ -122,6 +126,7 @@ private fun Route.parent(): Route? = when (this) {
     Route.List, Route.Notes, Route.Files, Route.Media, Route.Settings, Route.Video, Route.Trash, Route.UcImport, Route.ChatHistory, Route.ChatPhotoPicker -> Route.Home
     Route.PickAlbum, Route.OrganizeAlbum -> Route.Media
     Route.AuditLog -> Route.Settings
+    is Route.FilePreview -> if (fromChat) Route.Home else Route.Files
     is Route.MediaViewer, Route.Duplicates -> Route.Media
     Route.PickVideo, is Route.VideoPlayer -> Route.Video
     is Route.NoteViewer -> Route.Detail(itemId)
@@ -136,6 +141,7 @@ private fun Route.title(): String = when (this) {
     Route.Notes -> "笔记"
     is Route.NoteEditor -> if (id == null) "新建笔记" else "编辑笔记"
     Route.Files -> "加密文件"
+    is Route.FilePreview -> "查看文件"
     Route.Media -> "加密相册"
     Route.PickAlbum -> "选择相册图片"
     is Route.MediaViewer -> "查看图片"
@@ -221,10 +227,10 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
             pendingDownload = null
             pendingDownloadNoteItemId = null
             if (granted && target != null) {
-                if (noteItemId != null) {
-                    viewModel.downloadNoteImage(activity, noteItemId, target)
-                } else {
-                    viewModel.downloadMediaImage(activity, target)
+                when {
+                    noteItemId != null -> viewModel.downloadNoteImage(activity, noteItemId, target)
+                    target.isVideo -> viewModel.downloadVideo(activity, target)
+                    else -> viewModel.downloadMediaImage(activity, target)
                 }
             } else if (!granted) {
                 viewModel.showToast("未授予存储权限，无法保存到系统相册")
@@ -248,6 +254,15 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importFiles(activity, uris)
+    }
+    // 文件下载：系统「另存为」选择保存位置（SAF CreateDocument），流式解密写入用户选定的位置
+    var pendingFileDownload by remember { mutableStateOf<FileMeta?>(null) }
+    val fileSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val target = pendingFileDownload
+        pendingFileDownload = null
+        if (uri != null && target != null) viewModel.downloadFile(activity, target, uri)
     }
     CompositionLocalProvider(LocalExternalLaunchNotifier provides externalNotifier) {
     Scaffold(
@@ -396,8 +411,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         route = Route.Files
                     },
                     onOpenFile = { file ->
-                        viewModel.setFileFolder(file.folder)
-                        route = Route.Files
+                        route = Route.FilePreview(file.id, fromChat = true)
                     },
                     onOpenMediaGallery = { route = Route.Media },
                     onOpenVideos = { route = Route.Video },
@@ -458,11 +472,35 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                         externalNotifier.onLaunch()
                         filePickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onView = { meta -> route = Route.FilePreview(meta.id) },
+                    onDownload = { meta ->
+                        pendingFileDownload = meta
+                        fileSaveLauncher.launch(meta.name)
+                    },
                     onRename = { meta, name -> viewModel.renameFileEntry(meta.id, name) },
                     onMove = { meta, folder -> viewModel.moveFileEntry(meta.id, folder) },
                     onDelete = { meta -> viewModel.deleteFileEntry(meta.id) },
                     onSearch = { query -> viewModel.searchFilesForUi(query) }
                 )
+
+                is Route.FilePreview -> {
+                    LaunchedEffect(current.id) { viewModel.loadFilePreview(current.id) }
+                    val previewMeta = state.files.firstOrNull { it.id == current.id }
+                    FilePreviewScreen(
+                        preview = state.filePreview,
+                        name = state.filePreviewName.ifBlank { previewMeta?.name.orEmpty() },
+                        loading = state.filePreviewLoading,
+                        onDownload = {
+                            val meta = previewMeta ?: state.files.firstOrNull { it.id == current.id }
+                            if (meta != null) {
+                                pendingFileDownload = meta
+                                fileSaveLauncher.launch(meta.name)
+                            } else {
+                                viewModel.showToast("找不到这个文件（可能已移入回收站）")
+                            }
+                        }
+                    )
+                }
 
                 Route.Media -> MediaGalleryScreen(
                     entries = state.mediaEntries,
@@ -553,6 +591,15 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                                 albumTargetVideo = entry
                             },
                             onTrash = { pendingVideoTrash = entry },
+                            onDownload = {
+                                if (MediaAlbumService.hasGalleryWritePermission(activity)) {
+                                    viewModel.downloadVideo(activity, entry)
+                                } else {
+                                    pendingDownload = entry
+                                    pendingDownloadNoteItemId = null
+                                    writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                }
+                            },
                             onMessage = { viewModel.showToast(it) },
                             videoIndex = state.videoIndexes[entry.id],
                             aiAvailable = aiAvailable,

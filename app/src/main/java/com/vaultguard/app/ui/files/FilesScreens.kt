@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vaultguard.app.core.ai.tools.FileSummary
+import com.vaultguard.app.core.file.FilePreview
 import com.vaultguard.app.core.file.FileSearch
 import com.vaultguard.app.core.model.FileMeta
 import com.vaultguard.app.ui.common.ConfirmDialog
@@ -67,8 +68,8 @@ private fun fileMetaLine(name: String, mime: String, size: Long): String =
 
 /**
  * 加密文件列表：虚拟文件夹（根目录 / 多级子文件夹）+ 搜索 + 导入（右上角或底部入口由 VaultApp 提供 FAB）；
- * 每个文件可改名、移动到其他文件夹、移入回收站（二次确认，可恢复）。
- * 导入只复制一份加密密文，不改动手机里的原文件。
+ * 每个文件可查看（文本 / Markdown / HTML / Office 等可直接打开）、下载到手机、改名、移动到其他文件夹、
+ * 移入回收站（二次确认，可恢复）。导入只复制一份加密密文，不改动手机里的原文件；任意类型都可加密与下载。
  */
 @Composable
 fun FilesListScreen(
@@ -77,6 +78,8 @@ fun FilesListScreen(
     busy: Boolean,
     onOpenFolder: (String) -> Unit,
     onImport: () -> Unit,
+    onView: (FileMeta) -> Unit = {},
+    onDownload: (FileMeta) -> Unit = {},
     onRename: (FileMeta, String) -> Unit,
     onMove: (FileMeta, String) -> Unit,
     onDelete: (FileMeta) -> Unit,
@@ -193,7 +196,8 @@ fun FilesListScreen(
                 }
             }
             Text(
-                text = "文件内容分块加密保存在本机；导入只是复制一份密文，不改动手机里的原文件。",
+                text = "任意类型文件（文档、表格、PDF、文本、网页、压缩包、安装包等）都可加密保存与下载；" +
+                    "文本 / Markdown / HTML / Word / Excel / PowerPoint 可直接查看。导入只复制密文，不改原文件。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
@@ -288,6 +292,22 @@ fun FilesListScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (FilePreview.canView(meta.name, meta.mime)) {
+                        TextButton(
+                            onClick = {
+                                actionTarget = null
+                                onView(meta)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("直接查看") }
+                    }
+                    TextButton(
+                        onClick = {
+                            actionTarget = null
+                            onDownload(meta)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("下载到手机") }
                     TextButton(
                         onClick = {
                             actionTarget = null
