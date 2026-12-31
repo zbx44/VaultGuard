@@ -1,9 +1,9 @@
 # PRODUCT.md — 私语（Siyu）
 
 > 项目：`D:\workbuddy工作区\个人密码保险箱\VaultGuard`
-> 当前版本：v1.16.0（versionCode 34）
+> 当前版本：v1.17.0（versionCode 35）
 > 本文定义**产品做什么、不做什么、现在到哪一步、下一步怎么走**；技术实现见 [ARCHITECTURE.md](./ARCHITECTURE.md)，下一步路线见 [ROADMAP.md](./ROADMAP.md)，本地 0.8B 效率优化方案见 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)。
-> 最后更新：2026-12-31。
+> 最后更新：2027-01-01。
 
 ---
 
@@ -21,7 +21,7 @@
 
 ---
 
-## 2. 当前功能范围（v1.16.0 已交付）
+## 2. 当前功能范围（v1.17.0 已交付）
 
 ### 2.1 解锁与主密码
 
@@ -150,6 +150,18 @@
 - **后台任务管理**：新增 `VideoIndexManager`（`AppContainer` 单例，独立 `SupervisorJob + Dispatchers.Default` 作用域）：串行队列、一次只跑一个视频；支持导入后自动入队、手动建索引、暂停/继续、删除、重新索引、应用建议标签；`onLocked` 取消当前任务并保存为 `PAUSED(pausedByUser=false)`，`onUnlocked` 自动续跑所有 `isResumableAfterUnlock` 索引；用户主动暂停记录 `pausedByUser=true`，解锁后不自动继续。自动入队需同时满足设置开关开启且 AI 自检档位为 HIGH/MEDIUM，低端/不可用默认不自动，手动「建索引」始终可用。
 - **检索与 UI**：`RepositoryVaultService.searchMedia` 对视频除原有名称/标签/相册/描述文本匹配外，调用 `VideoSegmentSearch.match` 检索加密片段索引，命中片段按匹配度降序、同分按时间升序，受 `VideoSegmentSearch.DEFAULT_MAX_HITS=5` 与 `limit` 限制；`MediaSummary` 新增 `matchedSegments/videoIndexStatus/videoIndexProcessed/videoIndexTotal`；`ToolRegistry.executeSearchMedia` 把命中时间点写入模型视图与结果卡，未完成索引时由 `VaultService.videoIndexHint()` 给出「索引中，可先播放或稍后搜索」；聊天结果卡 `MediaCard` 展示命中时间点（▶ 时间 + 描述 + 标签），点击通过 `Route.VideoPlayer(id, startMs)` 跳转播放器并由 `VideoPlayerScreen(startPositionMs)` `seekTo` 到对应位置；视频列表卡片显示索引进度条与操作；设置页新增「导入后自动建视频索引」开关。
 - **标签策略**：索引不自动修改视频正式标签；`VideoSegmentAggregator.suggestTags` 按片段标签频次（帧数 ≥4 时至少出现 2 次，最多 5 个）生成 `videoTagSuggestions`，用户在视频卡片点「应用建议标签」后才调用 `updateMediaTags` 写入视频 `tags`。
+
+### 2.25 视频索引稳定性修复与主聊天自由对话 / 附件问答（v1.17.0）
+
+本轮按用户反馈与要求修复视频已完成索引偶发丢失，并把主聊天从「只做保险箱操作」扩展为「先判断是否保险箱操作，否则与本地大模型自由对话」，同时支持选用加密相册图片与加密文件提问；不改密文格式、不新增权限与持久化文件、不改 `llmcore`：
+
+- **视频索引偶发丢失修复**：`VaultRepository` 视频索引写入改为同目录原子替换（`Files.move(ATOMIC_MOVE)` → 普通 move → `renameTo`），写 `.tmp` 并 fsync 后替换主文件，成功后保留 `.bak` 备份；`videoIndexIoLock` 串行化所有索引读写；读取时主文件缺失或损坏依次尝试 `.tmp` / `.bak` 并自动回写恢复；`listVideoIndexes` 同时扫描 `.tmp` / `.bak`；`deleteVideoIndexFile` 清理全部临时/备份文件。`VideoIndexManager` 新增 `@Volatile epoch`：`onLocked` 同步清空 `_indexes`、取消任务并递增 epoch，异步收尾发现 epoch 变化或已解锁时不再 `markPaused(publish=false)` 触碰新会话状态；`onUnlocked` / `refreshFromStore` 同样校验 epoch 与锁定状态，避免「锁定后立刻解锁」把已完成索引误判为暂停或清空。
+- **自由对话与保险箱操作判定**：新增 `core/ai/chat/ChatIntentRouter.kt`（`isVaultOperation`：特殊短语、密码/账号/卡号/证件号等短后缀查询、保险箱对象 + 动作词命中才视为保险箱操作）；`ChatEngine.ChatTurn` 新增 `unknownIntent`（CLARIFY 且无有效计划或 `Intent.UNKNOWN`）。`ChatViewModel.send` 无附件时：判定为保险箱操作 → 走原 `ActionPlanner / ToolExecutor` 链路（查找 / 新增 / 删除 / 更新与确认卡不变）；模型判为未知意图或非保险箱操作 → 调用 `FreeChatEngine.reply`。
+- **自由对话上下文与输出清理**：新增 `core/ai/chat/FreeChat.kt`（`ChatExchange`、`FreeChatLlm`、`FreeChatVision`、`FreeChatPrompts`、`ChatHistoryWindow.recentExchanges`、`FreeChatEngine`）：只把最近 3 轮「用户提问 + 紧随的助手回复」带入提示词（单轮截 120 字，问题截 500 字）；`cleanReply` 去除特殊 token/控制字符、压缩空白与空行、去前缀（助手：/回答：/assistant：/ai：等）、引号，最长 600 字；token 预算按自检档位 HIGH 320 / MEDIUM 256 / LOW 192。
+- **加密相册图片与加密文件问答**：`VaultService` 新增 `fileText(id)` 与 `mediaImageBytes(id)`（`RepositoryVaultService` 实现：文件经 `previewFile` 提取正文、图片只允许非视频/非回收站/非备注图并经 `readMediaBytes` 解密到内存）；`ChatViewModel` 新增附件模型 `ChatAttachment`（本地图片 / 加密相册图片 / 加密文件）与 `attachVaultImage` / `attachVaultFile` / `loadVaultImages` / `loadVaultImageThumb` / `loadVaultFiles`。图片附件：非保存问题（`ItemChatIntent.isAddToPersonalInfo` 重写，排除「这张图里加了几个人」等提问）直接走 `FreeChatEngine.answerImage`，问题原样交给本地多模态模型；明确的保存指令仍走原 `ItemExtractor` + 确认卡。文件附件：`FreeChatEngine.answerFile` 用文件名 + 前 1500 字正文 + 用户问题生成提示词；不可读文件提示下载后用其他应用打开。聊天记录新增 `attachmentLabel`（只存来源标签，不落原图）。
+- **界面**：`ChatScreen` 的 `+` 菜单新增「从加密相册选择」「从加密文件选择」（保留系统相册/拍照），附件预览条显示缩略图或文件图标、来源位置与移除按钮；新增 `ui/chat/ChatVaultPickerScreens.kt`（加密相册 3 列网格 `ChatVaultImagePickerScreen`、加密文件列表 `ChatVaultFilePickerScreen`）；`VaultApp` 新增 `Route.ChatVaultImages / ChatVaultFiles`；`ChatHistoryScreen` 与用户气泡显示附件来源标签。
+- **测试与构建**：`VideoIndexManagerTest` +2、新增 `ChatIntentRouterTest` 4、`FreeChatTest` 8、`ChatEngineTest` 2 项补 `unknownIntent` 断言、`ItemChatIntentTest` +1；全套 JVM 单测 **359/359** 通过；`assembleRelease` 成功，APK versionCode 35 / versionName 1.17.0（13,882,547 字节，SHA-256 `3740fe19fed99a3bf922002acf153dab9909765684162ef6a8d31ca3a8529323`），权限与签名证书不变（无网络权限）。
+- **未做 / 待验证**：真机上视频索引在锁定/解锁快速切换、后台被杀等场景是否不再丢失仍待实测；0.8B 模型自由对话的回答质量与耗时、图片（多模态）与文件（1500 字截断）问答效果待实测；加密文件只支持可提取文字的 txt/md/html/docx/xlsx/pptx，PDF/旧版 Office/压缩包仍提示下载后用其他应用打开。
 
 ### 2.24 笔记与可读文件的 AI 摘要和自动标签（v1.16.0）
 
@@ -297,31 +309,32 @@
 | v1.14.1 | `c3a315b` | 视频描述完整性（60 字完整句、MAX_DESC 80、maxTokens 160、悬空分隔符清理、PROMPT_VERSION 2 自动/手动重建）与首次加密文件空间误判修复（`FileSpace`：目录先建再测、ENOSPC 归类） |
 | v1.15.0 | `e329654` | 文件全类型查看与下载（txt/md/html/docx/xlsx/pptx 内置查看、全部类型可下载）、视频下载到 `Movies/私语`、文件正文进入本地 RAG 语料 |
 | v1.16.0 | `715fe30` | 笔记与可读文件（txt/md/html/docx/xlsx/pptx）本地 AI 摘要与自动标签（本地模型、加密保存、列表/聊天展示、进入搜索与 RAG 语料） |
+| v1.17.0 | `acd037f` | 视频索引稳定性修复（原子写入+`.bak` 备份恢复+串行锁+锁定/解锁 epoch 防护）；主聊天大模型自由对话（规则判定保险箱操作，否则带前 3 轮对话）；加密相册图片与加密文件问答（`+` 菜单选择、来源标签只存记录） |
 
 当前交付物：
 
-- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.16.0-release.apk`（最新正式包，旧版已清理只留最新）
-  - 大小 13,849,783 字节（≈13.21 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
-  - SHA-256 `1d674110ff4dcacfb62d9fb0d17e707adc04cdf4d877a4bd744906d8fdc6297b`
-  - versionCode 34 / versionName 1.16.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
+- `D:\workbuddy工作区\个人密码保险箱\安装包\私语-v1.17.0-release.apk`（最新正式包，旧版已清理只留最新）
+  - 大小 13,882,547 字节（≈13.24 MiB，含 `arm64-v8a/libvaultllm.so` ~9.15 MB）
+  - SHA-256 `3740fe19fed99a3bf922002acf153dab9909765684162ef6a8d31ca3a8529323`
+  - versionCode 35 / versionName 1.17.0；v2+v3 签名；证书 SHA-256 `fe400d11…d69cc21e`（RSA 4096，正式签名，与历史版本同证书可覆盖升级）
   - 权限：仅 `READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE(≤32)`、`WRITE_EXTERNAL_STORAGE(≤28)`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；无网络权限、无 `CAMERA`
 - `D:\workbuddy工作区\个人密码保险箱\模型\Qwen3.5-0.8B\`：`Qwen3.5-0.8B-Q4_K_M.gguf`（532,517,120 B，SHA-256 `bd258782…21dc517`）、`mmproj-F16.gguf`（204,987,232 B，SHA-256 `56e4c6cf…a2453`）；需用户复制到手机后于 App 内导入（不随 APK，不参与备份）
-- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.16.0）
-- `VaultGuard\release-mapping\mapping-1.16.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
+- `D:\workbuddy工作区\个人密码保险箱\说明.md` 面向用户（已同步 v1.17.0）
+- `VaultGuard\release-mapping\mapping-1.17.0.txt` 本地混淆映射（不入库、勿外传；旧 mapping 已清理）
 
 ---
 
-## 4. 当前阶段目标（v1.16.0 已交付 → 下一版待确认）
+## 4. 当前阶段目标（v1.17.0 已交付 → 下一版待确认）
 
-v1.16.0 已按用户要求实现「笔记与可读文件的本地 AI 摘要和自动标签」并交付（单测 344/344，APK 已归档并推送 `origin main`）；上一版 v1.15.0 见提交 `e329654`。当前阶段两件事：
+v1.17.0 已按用户要求交付「视频索引偶发丢失修复 + 主聊天自由对话与加密相册图片/加密文件问答」（单测 359/359，APK 已归档并推送 `origin main`）；上一版 v1.16.0 见提交 `715fe30`。当前阶段两件事：
 
 1. **真机验证（用户侧）**：
-   - 复验 v1.16.0：在已保存笔记的编辑页与可查看文件（txt / md / html / docx / xlsx / pptx）的查看页点「生成」，确认出现摘要与 3~5 个自动标签、列表与聊天卡片显示「AI 摘要：…」与「AI·标签」、搜索摘要/标签关键词能命中、问 RAG 资料能用到摘要标签；修改笔记正文保存后旧摘要应清空并提示重新生成，未保存修改时生成按钮禁用；PDF / 旧版 Office / 压缩包查看页提示不支持生成；观察 0.8B 模型生成一次的耗时与摘要质量；
-   - 复验 v1.15.0：导入 txt / md / html / docx / xlsx / pptx / pdf / zip / apk 并确认任意类型均可导入与「下载到手机」；列表与预览页查看文本类文件是否正常、长文件是否提示截断、PDF 与旧版 Office 是否给出下载引导；播放页下载视频是否出现在系统相册「私语」；聊天问文件内容（如「报销制度里住宿标准是多少」）是否命中文件正文并能在来源卡片点开预览；
-   - 复验 v1.14.1 两项修复：视频 AI 描述是否完整通顺（含列举四盒药等场景）、旧视频是否自动/手动按新规则重建；首次导入加密文件（含大文件）是否成功且剩余空间判断正确；
-   - 本地 0.8B 模型在 v1.14.0 两阶段路由下的实际表现：域内短提示词选对率、单次规划耗时（与 v1.13.0 对比）、低风险免确认开关开启/关闭时 `update_tags` / `add_to_album` / `rename_file` 的确认卡与「最近操作」里的 `auto_approve` 审计；
-   - v1.9.7 起的视频 AI 索引、v1.11.0 笔记、v1.12.0 文件、v1.13.0 RAG 回答与来源卡的真实话术回归；
-   - 旧数据/旧备份从 v1.13.0 覆盖升级后仍可解锁，原有条目/媒体/笔记/文件/聊天记录/自检档案不缺。
+   - 复验 v1.17.0 视频索引：对有索引的视频反复「锁定 → 立刻解锁」「后台切换」「锁定后退出应用」，确认已完成的索引不再丢失、不被误暂停、不需要重建；视频 AI 分析仍能正常继续/重建；
+   - 复验 v1.17.0 自由对话：直接问与保险箱无关的问题（如「用三句话解释什么是复利」「帮我写一句生日祝福」），确认走本地大模型自由回答并携带前 3 轮上下文；问「文档中台密码」「找一下预算表」「帮我记一条笔记…」「把文件 f-1 改名为…」「删除文件 f-1」等，确认仍按原保险箱逻辑执行并弹确认卡；
+   - 复验 v1.17.0 附件问答：`+` →「从加密相册选择」选图后问任意问题（如「这张图里有什么」「读出图里的文字」「这张图好笑吗」），确认由多模态模型原样回答且不保存到个人信息；说「把这个加到个人信息」才走确认卡；`+` →「从加密文件选择」选 txt/md/docx/xlsx/pptx 文件问「总结这个文件」「住宿标准是多少」，确认基于文件正文回答；选 PDF/压缩包等提示下载后用其他应用打开；
+   - 复验 v1.16.0：笔记/可读文件「AI 摘要与标签」生成、展示、搜索命中与 RAG 语料使用；修改笔记正文保存后旧摘要清空；PDF/旧版 Office 提示不支持；观察 0.8B 生成耗时与摘要质量；
+   - 复验 v1.15.0 / v1.14.1：任意类型文件导入与下载、内置查看长文本截断、视频下载到 `Movies/私语`、视频描述完整与首次导入文件空间判断；
+   - 历史回归：v1.9.7 视频索引、v1.11 笔记、v1.12 文件、v1.13 RAG、v1.14 两阶段路由与低风险免确认开关；旧数据/旧备份覆盖升级后可解锁且数据不缺。
 2. **下一版规划**：AI 效率优化与产品扩展路线见 [ROADMAP.md](./ROADMAP.md) 与 [AI_EFFICIENCY.md](./AI_EFFICIENCY.md)，**动手前先与用户确认选哪一项**；质量门禁不变（`testDebugUnitTest` + `assembleRelease`、签名/权限/体积核对、文档同步、提交并推送）。
 
 阶段目标完成标准：真机主流程无阻塞性问题，用户确认可用，文档与代码一致。
@@ -334,7 +347,7 @@ v1.16.0 已按用户要求实现「笔记与可读文件的本地 AI 摘要和�
 
 | 优先级 | 方向 | 目标 | 说明 / 关键工作 |
 |---|---|---|---|
-| P0 | 真机反馈修复与验证 | v1.16.0 收口 | 优先于任何新功能；先复验 AI 摘要/自动标签与文件查看/下载/RAG，再验证 0.8B 域内提示词选对率/耗时与视频索引、RAG 真实话术 |
+| P0 | 真机反馈修复与验证 | v1.17.0 收口 | 优先于任何新功能；先复验视频索引稳定性、自由对话与图片/文件问答，再复验 AI 摘要/自动标签、文件查看/下载/RAG 与 0.8B 选对率/耗时 |
 | P0 | 本地 AI 提速（纯 Kotlin） | 高频只读句 0 模型等待、规划更快 | 只读规则直达、域内示例按需裁剪、规划决策 LRU 缓存、自检 v2（预填充/解码分开计时）、重试提示词精简（详见 AI_EFFICIENCY.md A1~A6） |
 | P1 | 原生推理优化 | 预填充/超时/线程全面优化 | 遇换行即停、超时真正取消、线程按设备自选、提示词前缀 KV 复用、计时回传；需改 `llmcore`/`llm_bridge.cpp` 并重编 `libvaultllm.so`（B1~B7） |
 | P1 | 质量可度量 | 每次改动可回归 | 60~100 条仿真标注集（JVM 语料 + 可选真机「AI 基准」）；追问选项化 |
