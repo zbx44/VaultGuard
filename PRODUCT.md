@@ -284,7 +284,7 @@
 | v1.13.0 | `e64be1a` | 本地 RAG：语料内存组装 + BM25/字符 bigram/覆盖度混合检索 + `ask_vault` + 来源卡与摘录降级 |
 | v1.14.0 | `f3cf746` | 两阶段域路由（规则选域 + 域内短提示词 + 歧义/LOW 退化 + 全量重试）与低风险免确认（`ToolRisk`，`auto_approve`，默认关闭） |
 | v1.14.1 | `c3a315b` | 视频描述完整性（60 字完整句、MAX_DESC 80、maxTokens 160、悬空分隔符清理、PROMPT_VERSION 2 自动/手动重建）与首次加密文件空间误判修复（`FileSpace`：目录先建再测、ENOSPC 归类） |
-| v1.15.0 | 见 Git 历史 | 文件全类型查看与下载（txt/md/html/docx/xlsx/pptx 内置查看、全部类型可下载）、视频下载到 `Movies/私语`、文件正文进入本地 RAG 语料 |
+| v1.15.0 | `e329654` | 文件全类型查看与下载（txt/md/html/docx/xlsx/pptx 内置查看、全部类型可下载）、视频下载到 `Movies/私语`、文件正文进入本地 RAG 语料 |
 
 当前交付物：
 
