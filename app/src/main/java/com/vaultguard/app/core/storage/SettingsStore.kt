@@ -32,6 +32,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_AI_LOW_RISK_AUTO_CONFIRM, false)
         set(value) = prefs.edit().putBoolean(KEY_AI_LOW_RISK_AUTO_CONFIRM, value).apply()
 
+    /** 连续输错 5 次清空并初始化应用时，一并清空本地偏好，恢复默认值 */
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_seconds"
         private const val KEY_CLIPBOARD = "clipboard_clear_seconds"

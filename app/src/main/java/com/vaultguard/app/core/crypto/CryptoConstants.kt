@@ -44,7 +44,7 @@ object CryptoConstants {
     fun noteAad(itemId: String, imageId: String): ByteArray =
         "vaultguard:note:v1:$itemId:$imageId".toByteArray(Charsets.UTF_8)
 
-    /** 连续失败后的退避阶梯（毫秒）：30s → 2min → 10min → 30min */
-    val LOCKOUT_STEPS_MS = longArrayOf(0L, 30_000L, 120_000L, 600_000L, 1_800_000L)
-    const val MAX_FAILED_ATTEMPTS = 20
+    /** 连续失败后的退避阶梯（毫秒）：第 1 次不锁 → 30s → 1min → 2min，第 5 次清空数据（v1.18.0） */
+    val LOCKOUT_STEPS_MS: LongArray = UnlockPolicy.LOCKOUT_STEPS_MS
+    const val MAX_FAILED_ATTEMPTS: Int = UnlockPolicy.MAX_FAILED_ATTEMPTS
 }

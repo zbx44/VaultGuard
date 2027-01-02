@@ -20,6 +20,7 @@ import com.vaultguard.app.core.crypto.AesGcmCipher
 import com.vaultguard.app.core.crypto.CryptoConstants
 import com.vaultguard.app.core.crypto.MediaCrypto
 import com.vaultguard.app.core.crypto.SealedBlob
+import com.vaultguard.app.core.crypto.UnlockPolicy
 import com.vaultguard.app.core.crypto.VaultCryptoService
 import com.vaultguard.app.core.crypto.VaultFile
 import com.vaultguard.app.core.crypto.VaultSession
@@ -85,8 +86,17 @@ import java.util.concurrent.ConcurrentHashMap
 
 sealed interface UnlockResult {
     data object Success : UnlockResult
-    data object WrongPassword : UnlockResult
-    data class LockedOut(val remainingMillis: Long) : UnlockResult
+    /** 密码错误但未触发锁定（第 1 次错误）；failedAttempts 为累计连续错误次数 */
+    data class WrongPassword(
+        val failedAttempts: Int = 1,
+        val remainingAttempts: Int = UnlockPolicy.remainingAttempts(failedAttempts)
+    ) : UnlockResult
+    data class LockedOut(
+        val remainingMillis: Long,
+        val failedAttempts: Int = 0
+    ) : UnlockResult
+    /** 连续输错 5 次：已清空保险箱全部数据并初始化应用（需要重新设置主密码） */
+    data object Wiped : UnlockResult
     data class Error(val message: String) : UnlockResult
 }
 
@@ -156,6 +166,8 @@ class VaultRepository(
     val isUnlocked: Boolean get() = session?.isLocked == false
     val autoLockSeconds: Int get() = settings.autoLockSeconds
     val clipboardClearSeconds: Int get() = settings.clipboardClearSeconds
+    /** 保险箱加密文件的绝对存储目录（仅本应用私有目录，供设置页安全状态展示） */
+    val storageRootPath: String get() = store.rootDir.absolutePath
 
     fun items(): List<VaultItem> = session?.items?.toList() ?: emptyList()
 
@@ -177,7 +189,7 @@ class VaultRepository(
         val now = System.currentTimeMillis()
         if (file.lockedUntil > now) {
             cachedFile = file
-            return UnlockResult.LockedOut(file.lockedUntil - now)
+            return UnlockResult.LockedOut(file.lockedUntil - now, file.failedAttempts)
         }
         return try {
             val result = crypto.unlockWithPassword(password, file)
@@ -197,13 +209,38 @@ class VaultRepository(
     }
 
     private suspend fun recordFailedAttempt(file: VaultFile, now: Long): UnlockResult {
-        val attempts = (file.failedAttempts + 1).coerceAtMost(CryptoConstants.MAX_FAILED_ATTEMPTS)
-        val step = attempts.coerceAtMost(CryptoConstants.LOCKOUT_STEPS_MS.lastIndex)
-        val lockout = CryptoConstants.LOCKOUT_STEPS_MS[step]
+        val attempts = file.failedAttempts + 1
+        // 连续输错第 5 次：清空全部数据并初始化应用
+        if (UnlockPolicy.shouldWipe(attempts)) {
+            wipeAllData()
+            return UnlockResult.Wiped
+        }
+        val lockout = UnlockPolicy.lockoutMillisAfter(attempts)
         val until = if (lockout > 0L) now + lockout else 0L
         cachedFile = file.copy(failedAttempts = attempts, lockedUntil = until)
         runCatching { store.write(cachedFile!!) }
-        return if (lockout > 0L) UnlockResult.LockedOut(lockout) else UnlockResult.WrongPassword
+        return if (lockout > 0L) {
+            UnlockResult.LockedOut(lockout, attempts)
+        } else {
+            UnlockResult.WrongPassword(attempts)
+        }
+    }
+
+    /**
+     * 连续输错 5 次后的彻底清理：锁定并清空会话/内存缓存，删除保险箱目录下全部密文
+     * （主文件/备份、媒体、笔记、文件、索引、审计、聊天记录、AI 自检档案）并重置本地偏好。
+     * 模型文件与缓存由 ViewModel 在收到 Wiped 后一并清理，使应用回到首次安装状态。
+     */
+    suspend fun wipeAllData() {
+        session?.lock()
+        session = null
+        cachedFile = null
+        domainMemory.clearAll()
+        runCatching { mediaStore.purgeAll() }
+        runCatching { store.rootDir.listFiles()?.forEach { it.deleteRecursively() } }
+        // 清空后重建媒体密文目录，保证重置后首次导入图片/视频/文件仍可正常写入
+        runCatching { File(store.rootDir, "media").mkdirs() }
+        runCatching { settings.clear() }
     }
 
     suspend fun addItem(item: VaultItem): VaultItem {

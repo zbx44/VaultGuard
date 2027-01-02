@@ -25,6 +25,8 @@ class EncryptedMediaStore(context: Context) {
 
     suspend fun write(id: String, sealed: ByteArray, suffix: String = "") = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // 清空数据并重置应用后目录可能已被删除，写入前兜底重建
+            if (!root.exists()) root.mkdirs()
             val target = fileFor(id, suffix)
             val temp = File(root, "$id$suffix.enc.tmp")
             FileOutputStream(temp).use { out ->

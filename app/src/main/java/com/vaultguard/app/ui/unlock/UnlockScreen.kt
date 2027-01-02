@@ -52,6 +52,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vaultguard.app.BuildConfig
+import com.vaultguard.app.core.crypto.UnlockPolicy
 import com.vaultguard.app.core.util.PasswordTools
 import com.vaultguard.app.ui.common.StrengthTrack
 import com.vaultguard.app.ui.theme.BrandColors
@@ -69,6 +71,7 @@ fun UnlockScreen(
     isSetup: Boolean,
     busy: Boolean,
     lockedOutUntil: Long,
+    failedAttempts: Int = 0,
     onCreate: (CharArray) -> Unit,
     onUnlock: (CharArray) -> Unit
 ) {
@@ -159,7 +162,14 @@ fun UnlockScreen(
                 color = OnDarkMuted,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.54f),
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(24.dp))
 
             // 玻璃质感表单卡片
             Column(
@@ -244,6 +254,16 @@ fun UnlockScreen(
                         letterSpacing = 1.sp
                     )
                 }
+                if (!isSetup) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = unlockPolicyHint(failedAttempts),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (failedAttempts > 0) DarkError.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.52f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             Spacer(Modifier.height(22.dp))
@@ -318,6 +338,15 @@ private fun DarkField(
             errorTrailingIconColor = DarkError
         )
     )
+}
+
+/** 解锁页的错误策略提示：告知各次输错的锁定/清空规则与剩余机会 */
+private fun unlockPolicyHint(failedAttempts: Int): String {
+    val rules = "连续输错 ${UnlockPolicy.MAX_FAILED_ATTEMPTS} 次将清空全部数据：" +
+        "第 2 次锁 30 秒，第 3 次锁 1 分钟，第 4 次锁 2 分钟"
+    if (failedAttempts <= 0) return rules
+    val remaining = UnlockPolicy.remainingAttempts(failedAttempts)
+    return "已连续输错 $failedAttempts 次，再错 $remaining 次将清空全部数据并重置应用\n$rules"
 }
 
 @Composable

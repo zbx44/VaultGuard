@@ -51,6 +51,7 @@ import com.vaultguard.app.core.storage.ImportResult
 import com.vaultguard.app.core.storage.MediaAlbumService
 import com.vaultguard.app.core.storage.UnlockResult
 import com.vaultguard.app.core.storage.VaultRepository
+import com.vaultguard.app.core.crypto.UnlockPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +77,10 @@ data class VaultUiState(
     val progressText: String? = null,
     val toast: String? = null,
     val lockedOutUntil: Long = 0L,
+    /** 主密码连续输错次数（用于登录页提示剩余机会） */
+    val failedAttempts: Int = 0,
+    /** 保险箱加密文件所在私有目录绝对路径（设置 → 安全状态展示） */
+    val storagePath: String = "",
     val autoLockSeconds: Int = 60,
     val clipboardClearSeconds: Int = 30,
     /** 本地 AI 模型安装状态（模型文件位于应用私有目录） */
@@ -188,6 +193,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     initialized = repository.isInitialized,
                     unlocked = unlocked,
+                    storagePath = repository.storageRootPath,
                     items = repository.items(),
                     mediaEntries = runCatching { repository.mediaEntries() }.getOrDefault(emptyList()),
                     videoEntries = runCatching { repository.videoEntries() }.getOrDefault(emptyList()),
@@ -293,20 +299,61 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun handleUnlockResult(result: UnlockResult, onDone: (Boolean) -> Unit) {
+    private suspend fun handleUnlockResult(result: UnlockResult, onDone: (Boolean) -> Unit) {
         when (result) {
             is UnlockResult.Success -> {
-                _uiState.update { it.copy(lockedOutUntil = 0L) }
+                _uiState.update { it.copy(lockedOutUntil = 0L, failedAttempts = 0) }
                 refresh()
                 onDone(true)
             }
             is UnlockResult.WrongPassword -> {
-                showToast("主密码错误，请重试")
+                _uiState.update { it.copy(failedAttempts = result.failedAttempts, lockedOutUntil = 0L) }
+                showToast(
+                    "主密码错误，还可再试 ${result.remainingAttempts} 次；" +
+                        "连续输错 ${UnlockPolicy.MAX_FAILED_ATTEMPTS} 次将清空全部数据"
+                )
                 onDone(false)
             }
             is UnlockResult.LockedOut -> {
-                _uiState.update { it.copy(lockedOutUntil = System.currentTimeMillis() + result.remainingMillis) }
-                showToast("连续输错，已临时锁定 ${(result.remainingMillis + 999) / 1000} 秒")
+                _uiState.update {
+                    it.copy(
+                        lockedOutUntil = System.currentTimeMillis() + result.remainingMillis,
+                        failedAttempts = result.failedAttempts
+                    )
+                }
+                val seconds = (result.remainingMillis + 999) / 1000
+                val remaining = UnlockPolicy.remainingAttempts(result.failedAttempts)
+                showToast(
+                    if (remaining > 0) {
+                        "连续输错 ${result.failedAttempts} 次，已锁定 $seconds 秒（还可再试 $remaining 次）"
+                    } else {
+                        "连续输错 ${result.failedAttempts} 次，已锁定 $seconds 秒"
+                    }
+                )
+                onDone(false)
+            }
+            is UnlockResult.Wiped -> {
+                // 连续输错 5 次：保险箱数据已在仓储层清空；这里清理模型文件、内存状态与缓存，回到首次安装状态
+                aiCheckJob?.cancel()
+                aiCheckJob = null
+                runCatching { localLlm.deleteModels() }
+                aiRuntime.reset()
+                lastAutoCheckKey = null
+                clearImageCache()
+                runCatching {
+                    getApplication<Application>().cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+                _uiState.update {
+                    it.copy(
+                        lockedOutUntil = 0L,
+                        failedAttempts = 0,
+                        aiChecking = false,
+                        aiCheckProgress = null,
+                        aiProfile = null
+                    )
+                }
+                refresh()
+                showToast("连续输错 ${UnlockPolicy.MAX_FAILED_ATTEMPTS} 次，已清空全部数据并重置应用，请重新设置主密码")
                 onDone(false)
             }
             is UnlockResult.Error -> {

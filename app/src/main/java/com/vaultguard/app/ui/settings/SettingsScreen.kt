@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Shield
@@ -36,10 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.vaultguard.app.BuildConfig
 import com.vaultguard.app.core.ai.AiBudget
 import com.vaultguard.app.core.ai.LocalLlm
 import com.vaultguard.app.core.storage.SettingsStore
@@ -134,6 +137,26 @@ fun SettingsScreen(
             StatusRow("加密图片", "${state.mediaEntries.size} 张")
             StatusRow("加密视频", "${state.videoEntries.size} 个")
             StatusRow("解锁方式", "仅主密码")
+            StatusRow("当前版本", "v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "文件存储路径（绝对路径）",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(2.dp))
+            SelectionContainer {
+                Text(
+                    text = state.storagePath.ifBlank { "（尚未获取）" },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = "以上为加密保险箱、笔记、文件、相册与聊天记录所在的应用私有目录，仅本应用可访问，磁盘上均为密文；长按路径可复制。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(
                 text = "磁盘仅存密文；主密码不存储、不上传、无法找回，请勿遗忘。",
                 style = MaterialTheme.typography.bodySmall,

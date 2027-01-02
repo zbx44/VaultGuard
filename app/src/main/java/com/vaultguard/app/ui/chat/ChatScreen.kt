@@ -87,6 +87,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
+import com.vaultguard.app.BuildConfig
 import com.vaultguard.app.core.ai.chat.ChatTurnKind
 import com.vaultguard.app.core.ai.tools.AccountCard
 import com.vaultguard.app.core.ai.tools.FileSummary
@@ -194,7 +195,7 @@ fun ChatScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "本地私有加密资产 · AI 助手",
+                    text = "本地私有加密资产 · AI 助手 · v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

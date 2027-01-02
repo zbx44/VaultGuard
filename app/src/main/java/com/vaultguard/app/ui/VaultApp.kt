@@ -3,6 +3,7 @@ package com.vaultguard.app.ui
 import android.Manifest
 import android.app.Activity
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
@@ -185,6 +186,19 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
     val aiAvailable = state.aiProfile?.budget?.available == true
     // UC 批量导入进行中：只允许点击导入页顶部的「取消导入」，顶栏返回也一并禁用
     val ucImporting = route == Route.UcImport && state.ucProgress != null
+    // 流式加密/导入进行中：返回键同样不响应，避免中途离开页面
+    val backBlocked = ucImporting || state.progressText != null
+
+    // 系统返回键：子页面逐级返回上一页，只有回到主页（Route.Home）时再按返回才退出应用；
+    // 解锁页不拦截（直接退出应用），导入进行中则屏蔽返回键。
+    BackHandler(enabled = backBlocked) { /* 导入进行中忽略返回 */ }
+    BackHandler(enabled = route != Route.Unlock && route != Route.Home && !backBlocked) {
+        val parent = route.parent()
+        if (parent != null) {
+            if (route is Route.VideoPlayer) playerFullscreen = false
+            route = parent
+        }
+    }
 
     LaunchedEffect(state.unlocked) {
         if (!state.unlocked) {
@@ -376,6 +390,7 @@ fun VaultApp(viewModel: VaultViewModel, activity: ComponentActivity) {
                     isSetup = !state.initialized,
                     busy = state.busy,
                     lockedOutUntil = state.lockedOutUntil,
+                    failedAttempts = state.failedAttempts,
                     onCreate = { pwd -> viewModel.createVault(pwd) { ok -> if (ok) route = Route.Home } },
                     onUnlock = { pwd -> viewModel.unlockWithPassword(pwd) { ok -> if (ok) route = Route.Home } }
                 )

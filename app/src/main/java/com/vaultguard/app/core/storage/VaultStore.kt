@@ -29,6 +29,7 @@ class VaultStore(context: Context) {
 
     suspend fun writeRaw(raw: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (!root.exists()) root.mkdirs()
             tempFile.delete()
             FileOutputStream(tempFile).use { out ->
                 out.write(raw.toByteArray(Charsets.UTF_8))
