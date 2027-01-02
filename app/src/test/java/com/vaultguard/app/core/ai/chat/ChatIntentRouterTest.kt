@@ -40,6 +40,30 @@ class ChatIntentRouterTest {
     }
 
     @Test
+    fun knowledgeQuestionsWithVaultWordsAreNotVaultOperation() {
+        // 含「密码」但属于知识问题：不应进入规划器白等一次模型
+        assertFalse(ChatIntentRouter.isVaultOperation("密码学是什么"))
+        assertFalse(ChatIntentRouter.isVaultOperation("文件加密是什么"))
+        assertFalse(ChatIntentRouter.isVaultOperation("文件系统是什么"))
+        assertFalse(ChatIntentRouter.isVaultOperation("文件是什么"))
+        assertFalse(ChatIntentRouter.isVaultOperation("我记得密码学很有趣"))
+        // 收紧过宽的触发短语：「记的 / 之前说」单独出现不再算保险箱操作
+        assertFalse(ChatIntentRouter.isVaultOperation("复利是怎么记的"))
+        assertFalse(ChatIntentRouter.isVaultOperation("他之前说今天会下雨"))
+    }
+
+    @Test
+    fun tightenedQuestionFormsStillRouteRealVaultLookups() {
+        // 弱疑问词与查询后缀紧邻，或带「我的」时仍是保险箱查询
+        assertTrue(ChatIntentRouter.isVaultOperation("我的银行卡是什么"))
+        assertTrue(ChatIntentRouter.isVaultOperation("文档中台密码是多少"))
+        assertTrue(ChatIntentRouter.isVaultOperation("我的文件有哪些"))
+        assertTrue(ChatIntentRouter.isVaultOperation("我记过的东西里有没有报销流程"))
+        assertTrue(ChatIntentRouter.isVaultOperation("我之前写过什么"))
+        assertTrue(ChatIntentRouter.isVaultOperation("给加密相册里的照片加旅行标签"))
+    }
+
+    @Test
     fun blankInputIsNotVaultOperation() {
         assertFalse(ChatIntentRouter.isVaultOperation(""))
         assertFalse(ChatIntentRouter.isVaultOperation("   "))

@@ -1,6 +1,7 @@
 package com.vaultguard.app.ui.chat
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -152,6 +153,14 @@ fun ChatScreen(
     var cameraFile by remember { mutableStateOf<File?>(null) }
     var attachMenu by remember { mutableStateOf(false) }
     val externalNotifier = LocalExternalLaunchNotifier.current
+    // 思考期间发送键已置灰；键盘「发送」动作仍会回调 onSend，这里给出明确提示而不是静默丢弃输入
+    val sendWithBusyHint: () -> Unit = {
+        if (state.thinking) {
+            Toast.makeText(context, "回答中，请稍候…", Toast.LENGTH_SHORT).show()
+        } else {
+            onSend()
+        }
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraFile
@@ -382,6 +391,16 @@ fun ChatScreen(
             }
         }
 
+        // 思考期间在输入框上方给出可见提示（发送键同时置灰）
+        if (state.thinking) {
+            Text(
+                text = "回答中，请稍候…发送键暂时不可用",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)
+            )
+        }
+
         // 输入框（左侧「+」选择照片/拍照/加密相册图片/加密文件，右侧发送）；本地 AI 不可用时关闭入口
         Row(
             modifier = Modifier
@@ -479,11 +498,11 @@ fun ChatScreen(
                 maxLines = 3,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() })
+                keyboardActions = KeyboardActions(onSend = { sendWithBusyHint() })
             )
             Spacer(Modifier.width(4.dp))
             IconButton(
-                onClick = onSend,
+                onClick = sendWithBusyHint,
                 enabled = (state.input.isNotBlank() || state.attachment != null) && !state.thinking
             ) {
                 Icon(

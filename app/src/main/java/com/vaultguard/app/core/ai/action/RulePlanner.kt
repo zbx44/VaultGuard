@@ -1,5 +1,7 @@
 package com.vaultguard.app.core.ai.action
 
+import com.vaultguard.app.core.ai.routing.VaultLexicon
+
 /**
  * 规则兜底规划器：当本地小模型把明显属于「查账号 / 查密码」的话误判为 unknown 或置信度过低时，
  * 用确定性规则还原出一条 search_accounts 计划，避免 0.8B 模型不认识短句（如「文档中台密码」）。
@@ -8,20 +10,18 @@ package com.vaultguard.app.core.ai.action
  * - 用户话里必须出现账号类词（账号/密码/用户名/登录名/账户等）；
  * - 出现修改/删除/重置/转账/付款/导出/新增/标签等写操作或媒体词时一律不接管（返回 null），仍走模型追问；
  * - 关键词只保留条目名称/网站名/用户名，自动剥掉「帮我找一下」「个人信息里面」「的密码」「账号密码」等前后缀。
+ *
+ * v1.19.0 起账号词、媒体拦截词、写操作拦截词统一来自 [VaultLexicon]，不再在本文件单独维护。
  */
 object RulePlanner {
 
-    private val ACCOUNT_WORDS = listOf("账号", "帐号", "密码", "用户名", "登录名", "登陆名", "账户", "帐户", "登录", "登陆")
+    private val ACCOUNT_WORDS = VaultLexicon.ruleAccountWords
 
     /** 媒体、标签、相册类词：交给模型处理，规则误伤风险高 */
-    private val MEDIA_WORDS = listOf("照片", "图片", "相册", "视频", "标签", "媒体")
+    private val MEDIA_WORDS = VaultLexicon.ruleMediaWords
 
     /** 写操作 / 危险动作：绝不规则接管，仍交给模型追问或拒绝 */
-    private val BLOCK_WORDS = listOf(
-        "修改", "更改", "改掉", "改成", "重置", "删除", "删掉", "清空", "移除", "注销",
-        "转账", "转给", "付款", "支付", "发给", "发送", "分享", "告诉", "导出", "备份",
-        "设置", "关闭", "开启", "取消", "新增", "添加", "保存", "录入", "打开"
-    )
+    private val BLOCK_WORDS = VaultLexicon.ruleBlockWords
 
     /** 前缀按长度从长到短匹配，避免「帮我」先被剥掉留下「找一下」 */
     private val PREFIXES = listOf(

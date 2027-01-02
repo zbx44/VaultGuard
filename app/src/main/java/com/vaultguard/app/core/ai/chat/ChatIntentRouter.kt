@@ -1,55 +1,61 @@
 package com.vaultguard.app.core.ai.chat
 
+import com.vaultguard.app.core.ai.routing.VaultLexicon
 import java.util.Locale
 
 /**
- * 主聊天入口的规则路由（v1.17）：先判断用户这句话是不是在操作/查询保险箱里的内容
- * （个人信息、相册、视频、文件、笔记、资料等）。
+ * 主聊天入口的规则路由（v1.17，v1.19 接入统一词表并收紧误报）：
+ * 先判断用户这句话是不是在操作/查询保险箱里的内容（个人信息、相册、视频、文件、笔记、资料等）。
  * - 命中 → 走现有 ActionPlanner → ToolExecutor 流程（查找/新增/删除/更新，写操作仍出确认卡）；
- * - 未命中 → 交给本地大模型自由对话（不限制话题，携带前 3 次对话上下文）。
+ * - 未命中 → 直接交给本地大模型自由对话（不限制话题，携带前 3 次对话上下文），不经过规划器，
+ *   避免「先等一次规划、判 unknown 后再等一次自由生成」的双重模型等待。
  *
- * 只做零成本的规则判断：宁可把边界情况交给现有流程（模型判 unknown 时仍会转自由对话），
- * 也不要把明确的保险箱操作漏到自由对话里（那样模型不会真的读写保险箱）。
+ * 词表全部来自 [VaultLexicon]（与 DomainRouter、RulePlanner 共用同一份定义）。判定顺序：
+ * 1. 特殊触发短语（记笔记、我记过/我之前记…等）→ 直接是；
+ * 2. 短查询后缀（≤24 字且以「密码/账号/卡号…」结尾）→ 直接是；
+ * 3. 必须含资产名词，且：
+ *    - 含明确动作词（找/查/删除/修改/加…）→ 是；
+ *    - 只含弱疑问词（是什么/是多少/在哪/哪些/有多少）时，需查询后缀紧邻疑问词（如「账号是什么」）
+ *      或句中带「我的」，避免「密码学是什么」「文件是什么」这类知识问题被误判。
+ * 4. 匹配前遮蔽「密码学/文件系统/加密」等非保险箱复合词，避免其中的资产词或动作字造成误报。
  */
 object ChatIntentRouter {
 
-    /** 保险箱资产 / 内容类名词 */
-    private val VAULT_OBJECTS = listOf(
-        "个人信息", "条目", "账号", "帐号", "账户", "帐户", "密码", "用户名", "登录名", "登陆名",
-        "银行卡", "卡号", "身份证", "证件", "手机号", "邮箱",
-        "相册", "照片", "图片", "视频", "媒体", "缩略图",
-        "文件", "文件夹", "文档",
-        "笔记", "备忘", "标签",
-        "回收站", "保险箱", "资料", "备份"
-    )
-
-    /** 查找 / 增加 / 删除 / 更新 等动作词 */
-    private val ACTIONS = listOf(
-        "找", "查", "搜", "翻", "看看", "看一下", "打开", "显示", "列出", "哪些", "有多少", "是什么", "是多少", "在哪",
-        "加", "添加", "新增", "新建", "创建", "保存", "录入", "写入", "记笔记", "记录一下", "整理", "收藏",
-        "删除", "删掉", "删了", "移除", "清空", "移入", "移到", "移动", "挪到", "恢复",
-        "更新", "修改", "改", "重命名", "改名", "编辑", "标记", "打标签", "标注", "导出", "备份"
-    )
-
-    /** 无需搭配名词就能确定是保险箱操作的短语（记笔记、回忆笔记内容等） */
-    private val SPECIAL_TRIGGERS = listOf(
-        "帮我记", "记一下", "记一条", "记下来", "记个", "记录一下", "写笔记", "新建笔记", "做个笔记", "备忘",
-        "之前记", "记过", "记的", "之前写", "写过", "之前说", "之前提", "笔记里", "记录里", "资料里", "问答"
-    )
-
-    /** 短查询省略动词的写法（如「文档中台密码」「我的 GitHub 账号」） */
-    private val QUERY_SUFFIX = listOf(
-        "密码", "账号", "帐号", "账户", "帐户", "用户名", "登录名", "卡号", "身份证号", "证件号", "验证码"
-    )
+    private const val MASK = "□"
 
     fun isVaultOperation(raw: String): Boolean {
         val text = raw.trim().lowercase(Locale.ROOT)
         if (text.isEmpty()) return false
-        if (SPECIAL_TRIGGERS.any { text.contains(it) }) return true
-        if (text.length <= 24 && QUERY_SUFFIX.any { text.endsWith(it) }) return true
-        val hasObject = VAULT_OBJECTS.any { text.contains(it) }
-        if (!hasObject) return false
+
+        // 1. 记笔记、回忆笔记/资料等短语
+        if (VaultLexicon.specialTriggers.any { text.contains(it) }) return true
+
+        // 2. 省略动词的短查询（「文档中台密码」「我的 GitHub 账号」）
+        if (text.length <= 24 && VaultLexicon.querySuffixes.any { text.endsWith(it) }) return true
+
+        // 3. 资产名词（先遮蔽「密码学」这类非保险箱复合词）
+        val objectText = mask(text, VaultLexicon.objectCompoundExclusions)
+        if (VaultLexicon.vaultObjects.none { objectText.contains(it) }) return false
         if (text.contains("笔记") && text.contains("写")) return true
-        return ACTIONS.any { text.contains(it) }
+
+        // 4. 明确动作（先遮蔽「加密」等含动作字的普通词）
+        val actionText = mask(text, VaultLexicon.actionCompoundExclusions)
+        if (VaultLexicon.strongActions.any { actionText.contains(it) }) return true
+
+        // 5. 弱疑问词：需查询后缀紧邻疑问词，或带「我的」
+        if (VaultLexicon.questionWords.any { actionText.contains(it) }) {
+            val suffixQuestion = VaultLexicon.querySuffixes.any { suffix ->
+                VaultLexicon.questionWords.any { word -> objectText.contains(suffix + word) }
+            }
+            if (suffixQuestion) return true
+            if (actionText.contains("我的") || actionText.contains("我们的")) return true
+        }
+        return false
+    }
+
+    private fun mask(text: String, exclusions: List<String>): String {
+        var out = text
+        for (word in exclusions) out = out.replace(word, MASK)
+        return out
     }
 }
